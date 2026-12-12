@@ -14,6 +14,7 @@ const { terminals, FakeTerminal } = vi.hoisted(() => {
     open: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
     write: ReturnType<typeof vi.fn>;
+    focus: ReturnType<typeof vi.fn>;
   }[] = [];
   class FakeTerminal {
     disposed = false;
@@ -24,7 +25,7 @@ const { terminals, FakeTerminal } = vi.hoisted(() => {
       this.disposed = true;
     });
     write = vi.fn();
-    focus() {}
+    focus = vi.fn();
     loadAddon() {}
     onData() {}
     constructor() {
@@ -98,5 +99,53 @@ describe('ReplPanel', () => {
       dispose();
     }
     expect(terminals.map((t) => t.dispose.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  describe('focus', () => {
+    /** The widget's root with its REPL tab button, on a host page with a field of its own. */
+    function page() {
+      const host = document.createElement('div');
+      host.innerHTML =
+        '<input id="field"><section id="root"><button id="tab">REPL</button><div id="mount"></div></section>';
+      document.body.appendChild(host);
+      return {
+        mount: host.querySelector<HTMLElement>('#mount')!,
+        field: host.querySelector<HTMLElement>('#field')!,
+        tab: host.querySelector<HTMLElement>('#tab')!,
+        remove: () => host.remove(),
+      };
+    }
+
+    test('goes to the terminal when the focus is still on the tab that was clicked', () => {
+      const p = page();
+      p.tab.focus();
+      const dispose = render(() => <ReplPanel device={fakeDevice()} />, p.mount);
+      vi.runAllTimers();
+      expect(terminals[0].focus).toHaveBeenCalledTimes(1);
+      dispose();
+      p.remove();
+    });
+
+    test('goes to the terminal when nothing has the focus', () => {
+      const p = page();
+      (document.activeElement as HTMLElement | null)?.blur();
+      const dispose = render(() => <ReplPanel device={fakeDevice()} />, p.mount);
+      vi.runAllTimers();
+      expect(terminals[0].focus).toHaveBeenCalledTimes(1);
+      dispose();
+      p.remove();
+    });
+
+    test('stays with a field the visitor moved to while the panel was arriving', () => {
+      const p = page();
+      p.tab.focus();
+      const dispose = render(() => <ReplPanel device={fakeDevice()} />, p.mount);
+      p.field.focus();
+      vi.runAllTimers();
+      expect(document.activeElement).toBe(p.field);
+      expect(terminals[0].focus).not.toHaveBeenCalled();
+      dispose();
+      p.remove();
+    });
   });
 });
