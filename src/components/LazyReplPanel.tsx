@@ -11,14 +11,22 @@ declare const __REPL_CHUNK__: string | undefined;
 
 const toPanel = (m: typeof import('./ReplPanel')) => ({ default: m.ReplPanel });
 
+/**
+ * Where the chunk is asked for after `failures` failed tries, or null while the
+ * plain `import('./ReplPanel')` is the one to use (the first try, and any build
+ * that does not define `__REPL_CHUNK__`). A browser remembers that a module's
+ * address failed and does not ask for it again, so a retry asks for the same file
+ * under a new address. The chunk still finds the entry it shares code with by
+ * the entry's plain address.
+ */
+export function replChunkAddress(failures: number, entry: string): string | null {
+  if (failures < 1 || typeof __REPL_CHUNK__ === 'undefined') return null;
+  return new URL(`${__REPL_CHUNK__}?retry=${failures}`, entry).href;
+}
+
 function fetchReplPanel(failures: number) {
-  // A browser remembers that a module's address failed and does not ask for it
-  // again, so a retry asks for the same file under a new address. The chunk
-  // still finds the entry it shares code with by its own plain address.
-  if (failures > 0 && typeof __REPL_CHUNK__ !== 'undefined') {
-    const url = new URL(`${__REPL_CHUNK__}?retry=${failures}`, import.meta.url);
-    return import(/* @vite-ignore */ url.href).then(toPanel);
-  }
+  const address = replChunkAddress(failures, import.meta.url);
+  if (address) return import(/* @vite-ignore */ address).then(toPanel);
   return import('./ReplPanel').then(toPanel);
 }
 

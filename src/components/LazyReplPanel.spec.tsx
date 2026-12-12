@@ -92,4 +92,36 @@ describe('LazyReplPanel', () => {
     expect(el.textContent).toBe('the REPL');
     expect(chunk.reads).toBe(reads);
   });
+
+  describe('the address of a retry', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    test('is the same file under ?retry=N, next to the entry, when the build names the chunk', async () => {
+      vi.stubGlobal('__REPL_CHUNK__', 'tt-commander-embed-ReplPanel.js');
+      const { replChunkAddress } = await import('./LazyReplPanel');
+      const entry = 'https://tinytapeout.example/static/tt-commander/1.2.3/tt-commander-embed.js';
+      expect(replChunkAddress(0, entry)).toBeNull();
+      expect(replChunkAddress(1, entry)).toBe(
+        'https://tinytapeout.example/static/tt-commander/1.2.3/tt-commander-embed-ReplPanel.js?retry=1',
+      );
+      expect(replChunkAddress(2, entry)).toMatch(/\?retry=2$/);
+    });
+
+    test('is not used by a build that does not name the chunk', async () => {
+      const { replChunkAddress } = await import('./LazyReplPanel');
+      expect(replChunkAddress(1, 'https://h/a/tt-commander-embed.js')).toBeNull();
+    });
+
+    test('is what Try again asks for', async () => {
+      vi.stubGlobal('__REPL_CHUNK__', 'tt-commander-embed-ReplPanel.js');
+      chunk.failures = 1;
+      mount = await load();
+      dispose = mount(el, device);
+      await settle();
+      [...el.querySelectorAll('button')].find((b) => b.textContent === 'Try again')!.click();
+      await settle();
+      // Under test the address is no module that exists, so the failure names it.
+      expect(el.textContent).toMatch(/tt-commander-embed-ReplPanel\.js\?retry=1/);
+    });
+  });
 });
