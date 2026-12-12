@@ -517,3 +517,43 @@ describe('TTBoardDevice.close', () => {
     expect(written.join('')).toContain('set_clock_hz(1000)');
   });
 });
+
+describe('the inputs the board already has', () => {
+  afterEach(() => updateDeviceState({ uiIn: [], uiInEnabled: false }));
+
+  const report = (device: TTBoardDevice, mode: string, uiIn: string) => {
+    processInput(device, `tt.mode=${mode}`);
+    processInput(device, `tt.ui_in=${uiIn}`);
+  };
+
+  test('are shown when the state of the board is read', async () => {
+    const device = new TTBoardDevice(new CapturingTransport([]));
+    await device.syncState();
+    report(device, 'ASIC_RP_CONTROL', '133');
+    expect(deviceState.uiIn).toEqual(['0', '2', '7']);
+    await device.syncState();
+    report(device, 'ASIC_RP_CONTROL', '0');
+    expect(deviceState.uiIn).toEqual([]);
+  });
+
+  test('do not undo a press made while the answer was on its way', async () => {
+    const device = new TTBoardDevice(new CapturingTransport([]));
+    await device.syncState();
+    updateDeviceState({ uiIn: ['3'] });
+    await device.writeUIIn(8);
+    report(device, 'ASIC_RP_CONTROL', '1');
+    expect(deviceState.uiIn).toEqual(['3']);
+  });
+
+  test('are not taken from the switches, from a mangled line, or unasked', async () => {
+    const device = new TTBoardDevice(new CapturingTransport([]));
+    updateDeviceState({ uiIn: ['3'] });
+    report(device, 'ASIC_RP_CONTROL', '1');
+    expect(deviceState.uiIn).toEqual(['3']);
+    await device.syncState();
+    report(device, 'ASIC_MANUAL_INPUTS', '1');
+    expect(deviceState.uiIn).toEqual(['3']);
+    report(device, 'ASIC_RP_CONTROL', '1>>>');
+    expect(deviceState.uiIn).toEqual(['3']);
+  });
+});

@@ -3,7 +3,7 @@
 
 import { createStore } from 'solid-js/store';
 import { boardInfo } from '~/model/board';
-import { updateDeviceState } from '~/model/DeviceState';
+import { deviceState, updateDeviceState } from '~/model/DeviceState';
 import { safeCompareVersions } from '~/model/firmware';
 import {
   DaemonError,
@@ -133,6 +133,11 @@ export class TTBoardDevice extends EventTarget {
   private setData;
   private waiters = new Set<() => void>();
   private closing = false;
+  /**
+   * The next `tt.ui_in` line answers this viewer's own question, and no input was
+   * pressed since: only then does the panel take it over, so that no press is undone.
+   */
+  private uiInAsked = false;
 
   constructor(readonly transport: SerialTransport) {
     super();
@@ -174,6 +179,7 @@ export class TTBoardDevice extends EventTarget {
   }
 
   async syncState() {
+    this.uiInAsked = true;
     await this.sendCommand('dump_state()');
   }
 
@@ -295,6 +301,7 @@ export class TTBoardDevice extends EventTarget {
   }
 
   async writeUIIn(value: number) {
+    this.uiInAsked = false;
     await this.sendCommand(`write_ui_in(0b${value.toString(2).padStart(8, '0')})`);
   }
 
@@ -351,6 +358,18 @@ export class TTBoardDevice extends EventTarget {
 
       case 'tt.mode':
         updateDeviceState({ uiInEnabled: value === 'ASIC_RP_CONTROL' });
+        break;
+
+      // Comes after tt.mode. In manual mode these are the board's switches, which
+      // are not what this panel drives.
+      case 'tt.ui_in':
+        if (this.uiInAsked && deviceState.uiInEnabled && /^\d+\r?$/.test(value ?? '')) {
+          const bits = parseInt(value, 10);
+          updateDeviceState({
+            uiIn: ['0', '1', '2', '3', '4', '5', '6', '7'].filter((_, i) => bits & (1 << i)),
+          });
+          this.uiInAsked = false;
+        }
         break;
 
       case 'tt.uo_out':
