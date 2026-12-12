@@ -563,7 +563,7 @@ describe('mountCommander connection handling', () => {
     unmount();
   });
 
-  test('a connection whose carrier opens after it was replaced is not started', async () => {
+  test('a connection replaced just as its carrier opens is not started', async () => {
     const start = vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
     vi.spyOn(console, 'debug').mockImplementation(() => {});
     const { el, unmount } = mount();
@@ -578,15 +578,14 @@ describe('mountCommander connection handling', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(FakeWebSocket.instances).toHaveLength(2);
     const second = FakeWebSocket.last;
-    // The second carrier will not go away when asked, and opens after all.
-    vi.spyOn(second, 'close').mockImplementation(() => {});
+    // The second carrier opens, and before the page hears of it Reconnect is pressed
+    // again: the second connection is replaced while its carrier is already open.
+    second.serverOpen();
     press();
     await vi.advanceTimersByTimeAsync(100);
     expect(FakeWebSocket.instances).toHaveLength(3);
     FakeWebSocket.last.serverOpen();
-    await flush();
-    second.serverOpen();
-    await flush();
+    await vi.advanceTimersByTimeAsync(100);
 
     // The first and the third connection were started; the replaced second one was not.
     await vi.advanceTimersByTimeAsync(100);
