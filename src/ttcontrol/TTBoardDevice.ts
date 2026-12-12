@@ -133,6 +133,8 @@ export class TTBoardDevice extends EventTarget {
   private setData;
   private waiters = new Set<() => void>();
   private closing = false;
+  /** How many raw-REPL banners the board has printed: the proof that it is in the raw REPL. */
+  private banners = 0;
 
   constructor(readonly transport: SerialTransport) {
     super();
@@ -141,6 +143,8 @@ export class TTBoardDevice extends EventTarget {
       version: null as string | null,
       shuttle: null as string | null,
       romCommit: null as string | null,
+      /** The board did not take the raw REPL, even after a reset: nothing can be sent to it. */
+      unreachable: false,
       logs: [] as ILogEntry[],
       factoryTest: { status: 'idle', message: '' } as IFactoryTestState,
       /** Last failure reported by the FPGA daemon, shown in the Config tab. */
@@ -444,14 +448,17 @@ export class TTBoardDevice extends EventTarget {
    */
   private async askForVersion(): Promise<boolean> {
     let waited: Wait = 'timeout';
+    let interrupted = false;
     for (const prefix of TRIES) {
       if (this.closing) return false;
+      if (prefix.includes('\x03')) interrupted = true;
       // The leading newline gives the question a fresh prompt.
       await this.writer?.write(`${prefix}\n${QUESTION}`);
       waited = await this.waitForAnswer(ANSWER_WAIT_MS, true);
       if (waited !== 'timeout') break;
     }
-    if (waited === 'boot') {
+    // A board that was sent Ctrl-C was not left alone to boot: it is not waited for.
+    if (waited === 'boot' && !interrupted) {
       const until = Date.now() + BOOT_WAIT_MS;
       while (this.data.version == null && Date.now() < until && !this.closing) {
         await this.writer?.write(`\n${QUESTION}`);
@@ -459,6 +466,47 @@ export class TTBoardDevice extends EventTarget {
       }
     }
     return this.data.version != null;
+  }
+
+  /** The soft reset for a board that does not answer. */
+  private async softReset() {
+    // Send Ctrl+C twice to stop any running program,
+    // followed by Ctrl+B to exit RAW REPL mode (if it was entered),
+    // and finally Ctrl+D to soft reset the board.
+    await this.writer?.write('\x03\x03\x02');
+    if (this.closing) return;
+    await this.writer?.write('\x04');
+  }
+
+  /**
+   * Gets the board into the raw REPL and waits for it to say so (its banner).
+   * Ctrl-A alone first; if the banner does not come, Ctrl-C twice and Ctrl-A again.
+   */
+  private async enterRawRepl(forMs: number): Promise<boolean> {
+    const until = Date.now() + forMs;
+    for (let i = 0; i === 0 || Date.now() < until; i++) {
+      if (this.closing) return false;
+      const seen = this.banners;
+      await this.writer?.write(i ? '\x03\x03\x01' : '\x01');
+      if (await this.waitForBanner(seen, ANSWER_WAIT_MS)) return true;
+    }
+    return false;
+  }
+
+  private waitForBanner(seen: number, ms: number): Promise<boolean> {
+    if (this.banners !== seen) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.waiters.delete(check);
+        resolve(this.banners !== seen);
+      };
+      const check = () => {
+        if (this.banners !== seen || this.closing) done();
+      };
+      const timer = setTimeout(done, ms);
+      this.waiters.add(check);
+    });
   }
 
   async start() {
@@ -471,19 +519,30 @@ export class TTBoardDevice extends EventTarget {
     // at any moment); close() still awaits it, this only keeps the rejection
     // from surfacing as an unhandled one when close() is never reached.
     this.writableStreamClosed.catch(() => {});
+    let reset = false;
     if (this.data.version == null && !(await this.askForVersion())) {
       if (this.closing) return;
-      // The board did not answer in any way. The following sequence tries to
-      // ensure clean reboot:
-      // Send Ctrl+C twice to stop any running program,
-      // followed by Ctrl+B to exit RAW REPL mode (if it was entered),
-      // and finally Ctrl+D to soft reset the board.
-      await this.writer.write('\x03\x03\x02');
-      await this.writer.write('\x04');
+      await this.softReset();
+      reset = true;
+    }
+    // The script is sent only to a board that has said it is in the raw REPL. A board
+    // that answered the question may be running something that never reads its input
+    // (an unfinished block that Ctrl-B ran, say): the script would fill its input buffer
+    // and Ctrl-C could no longer arrive.
+    if (!(await this.enterRawRepl(reset ? BOOT_WAIT_MS : 3 * ANSWER_WAIT_MS))) {
+      if (this.closing) return;
+      if (!reset) {
+        await this.softReset();
+        reset = true;
+      }
+      if (this.closing) return;
+      if (reset && !(await this.enterRawRepl(BOOT_WAIT_MS))) {
+        if (!this.closing) this.setData('unreachable', true);
+        return;
+      }
     }
     if (this.closing) return;
-    // Ctrl+A enters RAW REPL mode; then the ttcontrol.py script, executed by Ctrl+D.
-    await this.writer.write('\x01' + ttControl + '\x04');
+    await this.writer.write(ttControl + '\x04'); // the ttcontrol.py script, executed by Ctrl+D
     await this.sendCommand('read_rom()');
     await this.syncState();
   }
@@ -536,7 +595,11 @@ export class TTBoardDevice extends EventTarget {
           if (value && !this.terminalListener) {
             // Every command enters the raw REPL again, and the board says so each
             // time: that line is not news, and would fill the log.
-            if (RAW_BANNER.test(value)) continue;
+            if (RAW_BANNER.test(value)) {
+              this.banners += 1;
+              this.wake();
+              continue;
+            }
             const cleanValue = cleanupRawREPL(value);
             this.processInput(cleanValue);
             this.addLogEntry({ text: cleanValue, sent: false });

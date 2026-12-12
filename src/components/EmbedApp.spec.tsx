@@ -107,6 +107,11 @@ describe('mountCommander', () => {
     FakeWebSocket.last.serverBinary(
       Uint8Array.from('tt.sdk_version=2.0.4\r\n', (c) => c.charCodeAt(0)),
     );
+    await vi.advanceTimersByTimeAsync(10);
+    // And, asked to enter the raw REPL, says so.
+    FakeWebSocket.last.serverBinary(
+      Uint8Array.from('raw REPL; CTRL-B to exit\r\n>', (c) => c.charCodeAt(0)),
+    );
     await vi.advanceTimersByTimeAsync(50);
     // The Commander is up: its shuttle line replaced the "connecting" banner.
     expect(el.textContent).toMatch(/Shuttle:/);
@@ -603,6 +608,7 @@ describe('mountCommander connection handling', () => {
     expect(el.querySelectorAll('button')).toHaveLength(0);
 
     boardSays('tt.sdk_version=release_v2.0.4\r\n');
+    boardSays('raw REPL; CTRL-B to exit\r\n>');
     await vi.advanceTimersByTimeAsync(50);
 
     expect(el.textContent).not.toMatch(/Connecting to the board/);
@@ -617,6 +623,7 @@ describe('mountCommander connection handling', () => {
     FakeWebSocket.last.serverOpen();
     await flush();
     boardSays('tt.sdk_version=release_v2.0.4\r\n');
+    boardSays('raw REPL; CTRL-B to exit\r\n>');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(el.textContent).toMatch(/2\.0\.4/);
     expect(el.textContent).not.toMatch(/did not say which/);

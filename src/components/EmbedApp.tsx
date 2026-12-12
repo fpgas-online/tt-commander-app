@@ -252,6 +252,11 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     const dev = device();
     setFirmwareSilent(false);
     if (!dev) return;
+    if (dev.data.unreachable) {
+      // The board would not take the raw REPL, even after a reset.
+      setFirmwareSilent(true);
+      return;
+    }
     const v = dev.data.version;
     if (v) {
       setFirmwareSilent(!isFirmwareVersion(v));
