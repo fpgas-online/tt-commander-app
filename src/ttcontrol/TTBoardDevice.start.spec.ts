@@ -38,6 +38,12 @@ class SimBoard extends EventTarget implements SerialTransport {
   lockedBytes = 0;
   /** A board whose raw REPL never says so (the banner is never printed). */
   refuseRaw = false;
+  /** How long the SDK needs to start after a soft reset. It reads no input in that time. */
+  bootMs = 0;
+  /** Ctrl-C ended the SDK's main.py while it started: there is no `tt` until the next power cycle. */
+  sdkKilled = false;
+  private bootedAt = 0;
+  private waiting = '';
   private mode: ReplState;
   private buffer = '';
   private controller!: ReadableStreamDefaultController<Uint8Array>;
@@ -96,7 +102,21 @@ class SimBoard extends EventTarget implements SerialTransport {
 
   private receive(text: string) {
     this.writes.push({ at: this.now(), text });
+    this.take(text);
+  }
+
+  private take(text: string) {
     for (const c of text) {
+      if (this.now() < this.bootedAt) {
+        if (c !== '\x03') {
+          this.waiting += c;
+          continue;
+        }
+        this.sdkKilled = true;
+        this.bootedAt = 0;
+        this.waiting = '';
+        continue;
+      }
       if (this.mode === 'running') {
         if (c === '\x03') this.mode = 'friendly';
         continue;
@@ -145,6 +165,12 @@ class SimBoard extends EventTarget implements SerialTransport {
             this.mode = 'friendly';
             this.buffer = '';
             this.say('MPY: soft reboot\r\nBOOT: Tiny Tapeout SDK\r\n');
+            this.bootedAt = this.now() + this.bootMs;
+            setTimeout(() => {
+              const waiting = this.waiting;
+              this.waiting = '';
+              this.take(waiting);
+            }, this.bootMs);
           }
           break;
         case '\n':
@@ -369,6 +395,22 @@ describe('start(): the script is sent only to a board that said it is in the raw
     expect(board.scripts[0].at).toBeGreaterThan(board.loneCtrlD[0].at);
     expect(device.data.unreachable).toBe(false);
   });
+
+  test.each([3000, 5200, 8000])(
+    'a board that needs %i ms to start after the reset is not interrupted in its start',
+    async (bootMs) => {
+      const board = new SimBoard('friendly', null);
+      board.bootMs = bootMs;
+      const started = new TTBoardDevice(board).start();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(20000);
+      await started;
+      expect(board.resets).toHaveLength(1);
+      expect(board.sdkKilled).toBe(false);
+      expect(board.scripts).toHaveLength(1);
+      expect(board.scripts[0].at).toBeGreaterThanOrEqual(board.resets[0] + bootMs);
+    },
+  );
 
   test('closing while it waits for the banner sends neither the script nor the reset', async () => {
     const board = new SimBoard('friendly', 0);

@@ -231,8 +231,10 @@ prints the version for ever and reads no input, and a script sent into it fills 
 buffer so that Ctrl-C can no longer arrive (the board then needs a power cycle). So the viewer sends
 Ctrl-A alone and waits up to 1 s for `raw REPL; CTRL-B to exit`; if it does not come, Ctrl-C twice and
 Ctrl-A, and again (three tries in all). If the banner still does not come, the script is not sent: the
-viewer takes the reset path (Ctrl-C, Ctrl-C, Ctrl-B, Ctrl-D) and asks once more; if that fails too the
-panel says the board does not answer. The page shows "Connecting to the board…" and no controls until
+viewer takes the reset path (Ctrl-C, Ctrl-C, Ctrl-B, Ctrl-D). After a reset it sends only Ctrl-A, once a
+second for up to 10 s: the SDK takes 3 to 5 s to start, and a Ctrl-C in that time would end its `main.py`
+and leave the board without `tt`. If the banner does not come then, the panel says that the board does
+not answer. The page shows "Connecting to the board…" and no controls until
 this and the loading of the board script (`ttcontrol.py`, which keeps the monitors an earlier load
 started) are done. The wait is the same for a board on a USB cable that stays silent (3 s, not 100 ms); a
 board that answers at once is not made to wait at all.

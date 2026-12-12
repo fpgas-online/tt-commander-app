@@ -107,6 +107,13 @@ const TRIES = [
  */
 const BOOT_WAIT_MS = 6000;
 
+/**
+ * How long start() waits for the raw REPL after it has soft-reset the board. The SDK
+ * takes 3 to 5 s to start and reads no input in that time. It must not be interrupted:
+ * a Ctrl-C ends its main.py, and then the board has no `tt` until its next start.
+ */
+const RESET_WAIT_MS = 10000;
+
 /** The line the board prints when it enters the raw REPL, with what may precede it on the line. */
 // eslint-disable-next-line no-control-regex
 const RAW_BANNER = /^[\x04>]*raw REPL; CTRL-B to exit\r?$/;
@@ -505,13 +512,14 @@ export class TTBoardDevice extends EventTarget {
   /**
    * Gets the board into the raw REPL and waits for it to say so (its banner).
    * Ctrl-A alone first; if the banner does not come, Ctrl-C twice and Ctrl-A again.
+   * A board that has just been reset is only asked with Ctrl-A, once a second.
    */
-  private async enterRawRepl(forMs: number): Promise<boolean> {
-    const until = Date.now() + forMs;
+  private async enterRawRepl(afterReset: boolean): Promise<boolean> {
+    const until = Date.now() + (afterReset ? RESET_WAIT_MS : 3 * ANSWER_WAIT_MS);
     for (let i = 0; i === 0 || Date.now() < until; i++) {
       if (this.closing) return false;
       const seen = this.banners;
-      await this.writer?.write(i ? '\x03\x03\x01' : '\x01');
+      await this.writer?.write(i && !afterReset ? '\x03\x03\x01' : '\x01');
       if (await this.waitForBanner(seen, ANSWER_WAIT_MS)) return true;
     }
     return false;
@@ -553,19 +561,16 @@ export class TTBoardDevice extends EventTarget {
     // that answered the question may be running something that never reads its input
     // (an unfinished block that Ctrl-B ran, say): the script would fill its input buffer
     // and Ctrl-C could no longer arrive.
-    if (!(await this.enterRawRepl(reset ? BOOT_WAIT_MS : 3 * ANSWER_WAIT_MS))) {
-      if (this.closing) return;
-      if (!reset) {
-        await this.softReset();
-        reset = true;
-      }
-      if (this.closing) return;
-      if (reset && !(await this.enterRawRepl(BOOT_WAIT_MS))) {
-        if (!this.closing) this.setData('unreachable', true);
-        return;
-      }
+    let raw = await this.enterRawRepl(reset);
+    if (!raw && !reset && !this.closing) {
+      await this.softReset();
+      raw = await this.enterRawRepl(true);
     }
     if (this.closing) return;
+    if (!raw) {
+      this.setData('unreachable', true);
+      return;
+    }
     // Ctrl-A again, in the same write as the script: another viewer may have left the raw
     // REPL since the banner, and the script would then be typed at the prompt.
     await this.sendCommand(ttControl, false);
