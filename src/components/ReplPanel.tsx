@@ -27,13 +27,15 @@ export function ReplPanel(props: IReplPanelProps) {
       device.terminalWrite(data);
     });
 
-    setTimeout(() => {
+    const opening = setTimeout(() => {
       terminal.open(ref);
       fitAddon.fit();
       terminal.focus();
     });
 
     onCleanup(() => {
+      // Unmounted before it opened: there is nothing to open any more.
+      clearTimeout(opening);
       // On a connection that is gone there is nothing left to put back.
       device.detachTerminal().catch((e) => console.warn('tt-commander: detach failed', e));
       terminal.dispose();
