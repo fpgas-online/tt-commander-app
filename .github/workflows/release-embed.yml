@@ -31,11 +31,12 @@ jobs:
             VERSION="0.0.0-dev.$(git rev-parse --short HEAD)"
           fi
           echo "${VERSION} $(git rev-parse --short HEAD)" > dist/embed/VERSION
-          # The entry loads the REPL's chunk from the file next to it: the tarball carries every chunk.
+          # The entry loads the REPL's chunk from the file next to it: the tarball carries every
+          # .js file of the build (npm run build:embed fails if the entry's chunk was not written).
           FILES=$(cd dist/embed && ls tt-commander-embed*.js tt-commander-embed*.js.map tt-commander-embed.css VERSION)
           tar -C dist/embed -czf "tt-commander-embed-${VERSION}.tar.gz" ${FILES}
-          tar -tzf "tt-commander-embed-${VERSION}.tar.gz" | grep -qx tt-commander-embed-ReplPanel.js \
-            || { echo "the REPL chunk is not in the tarball" >&2; exit 1; }
+          [ "$(tar -tzf "tt-commander-embed-${VERSION}.tar.gz" | grep -c '\.js$')" = "$(cd dist/embed && ls ./*.js | wc -l)" ] \
+            || { echo "a .js file of the build is not in the tarball" >&2; exit 1; }
           sha256sum "tt-commander-embed-${VERSION}.tar.gz" > "tt-commander-embed-${VERSION}.tar.gz.sha256"
       - name: Upload dev artifact
         if: ${{ !startsWith(github.ref, 'refs/tags/embed-v') }}

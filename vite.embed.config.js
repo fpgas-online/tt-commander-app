@@ -7,11 +7,39 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
 
+/** The REPL's chunk: its file name, and what the entry asks for again after a failed load. */
+const REPL_CHUNK = 'tt-commander-embed-ReplPanel.js';
+
+/**
+ * Fails the build unless the chunk the entry asks for is the chunk that was
+ * written: a rename of one without the other would only show as a REPL tab that
+ * does not load, in a visitor's browser.
+ */
+const replChunkCheck = {
+  name: 'repl-chunk-check',
+  generateBundle(_options, bundle) {
+    const entry = bundle['tt-commander-embed.js'];
+    const chunk = bundle[REPL_CHUNK];
+    if (!entry || entry.type !== 'chunk')
+      throw new Error('the entry tt-commander-embed.js was not written');
+    if (!chunk || chunk.type !== 'chunk')
+      throw new Error(`the REPL chunk ${REPL_CHUNK} was not written`);
+    if (!entry.dynamicImports.includes(REPL_CHUNK)) {
+      throw new Error(
+        `the entry does not load ${REPL_CHUNK}: it loads ${entry.dynamicImports.join(', ') || 'nothing'}`,
+      );
+    }
+    if (!entry.code.includes(`"${REPL_CHUNK}`) && !entry.code.includes(`\`${REPL_CHUNK}?retry=`)) {
+      throw new Error(`the entry's retry does not ask for ${REPL_CHUNK}`);
+    }
+  },
+};
+
 const commitHash = child.execSync('git rev-parse --short HEAD').toString().trim();
 
 /** Library build of the Commander for embedding in tinytapeout.fpgas.online pages. */
 export default defineConfig({
-  plugins: [suidPlugin(), solidPlugin()],
+  plugins: [suidPlugin(), solidPlugin(), replChunkCheck],
 
   resolve: {
     alias: {
@@ -21,7 +49,7 @@ export default defineConfig({
 
   define: {
     // LazyReplPanel asks for this file again, under a new address, when it failed to load.
-    __REPL_CHUNK__: JSON.stringify('tt-commander-embed-ReplPanel.js'),
+    __REPL_CHUNK__: JSON.stringify(REPL_CHUNK),
     __COMMIT_HASH__: JSON.stringify(commitHash),
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
     // Vite leaves `process.env.NODE_ENV` alone in library mode (it expects the
@@ -54,7 +82,8 @@ export default defineConfig({
       output: {
         assetFileNames: 'tt-commander-embed.[ext]',
         // Chunks load next to the entry, named so that release-embed.yml can pack them.
-        chunkFileNames: 'tt-commander-embed-[name].js',
+        chunkFileNames: (chunk) =>
+          chunk.name === 'ReplPanel' ? REPL_CHUNK : 'tt-commander-embed-[name].js',
       },
     },
   },
