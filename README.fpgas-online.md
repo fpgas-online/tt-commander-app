@@ -211,24 +211,41 @@ bridge and the board: a 300 ms round trip plus one retransmitted segment is abou
 
 1. Ctrl-B, a newline and the question. A board that another viewer's page left in the raw REPL (the
    usual state of a board in use) does not answer a question until it is told to run it; Ctrl-B leaves
-   the raw REPL, and at the prompt it only prints the banner again. A half-typed line is run by the
-   newline, as before;
+   the raw REPL. Ctrl-B only prints the banner again on an empty `>>> ` line; on an empty `...` line
+   (somebody has typed `while True:` and Enter and is in the body) it acts as Enter and runs the block,
+   and a half-typed line is run by the newline, as before. MicroPython 1.24 ignores a newline at the
+   prompt, so a half-typed line is joined to the question and run with it;
 2. at 1 s, the same again, for a link that lost the first;
 3. at 2 s, Ctrl-C twice (ends a running program), then the question;
 4. at 3 s of silence, and only then, the soft reset: Ctrl-C, Ctrl-C, Ctrl-B, Ctrl-D.
 
-A board that has printed its boot line is asked once a second for up to 6 s and is not interrupted;
-if it is still silent after that, it is reset. The page shows "Connecting to the board…" and no
-controls until this and the loading of the board script (`ttcontrol.py`, which keeps the monitors an
-earlier load started) are done. The wait is the same for a board on a USB cable that stays silent
-(3 s, not 100 ms); a board that answers at once is not made to wait at all.
+The tries do not start with Ctrl-C, although that would abandon a block left at `...`: it also stops a
+program another viewer is running, on every connect, which is what this change is for. The cost is that
+the first try can run another viewer's unfinished block.
+
+A board that has printed its boot line is asked once a second for up to 6 s and is not interrupted, if
+this viewer saw the boot line before it sent Ctrl-C (after Ctrl-C a boot line does not start that wait);
+if it is still silent after that, it is reset. **The script is never sent before the board has said it
+is in the raw REPL.** An answer to the question does not show that: Ctrl-B can have run a block that
+prints the version for ever and reads no input, and a script sent into it fills the board's small input
+buffer so that Ctrl-C can no longer arrive (the board then needs a power cycle). So the viewer sends
+Ctrl-A alone and waits up to 1 s for `raw REPL; CTRL-B to exit`; if it does not come, Ctrl-C twice and
+Ctrl-A, and again (three tries in all). If the banner still does not come, the script is not sent: the
+viewer takes the reset path (Ctrl-C, Ctrl-C, Ctrl-B, Ctrl-D) and asks once more; if that fails too the
+panel says the board does not answer. The page shows "Connecting to the board…" and no controls until
+this and the loading of the board script (`ttcontrol.py`, which keeps the monitors an earlier load
+started) are done. The wait is the same for a board on a USB cable that stays silent (3 s, not 100 ms); a
+board that answers at once is not made to wait at all.
 
 **Every command enters the raw REPL itself.** Ctrl-D runs a command in the raw REPL but is the soft
 reset at the friendly prompt, and another viewer (or the Pi's daemon, which ends each of its sessions
 with Ctrl-B) may have left the board at the prompt since this viewer looked. So each command is sent as
 one write, Ctrl-A, the command, Ctrl-D, which no other viewer's bytes can split. In the raw REPL
 Ctrl-A prints `raw REPL; CTRL-B to exit` and a prompt and drops a half-filled buffer (MicroPython,
-`pyexec.c`); the page leaves that line out of its log and reads the `>OK` that follows it.
+`pyexec.c`); the page leaves that line out of its log and reads the `>OK` that follows it. Button
+commands are not confirmed this way and are left as they are. On a board where another viewer left a
+half-typed line, the command's Ctrl-A is ignored (it only enters the raw REPL on an empty line), so the
+command is joined to that line and silently does not run.
 
 What a second viewer still does to the first one: every viewer's bytes reach the one board and every
 board byte reaches every viewer, so the question and its answer appear in the first viewer's REPL and
