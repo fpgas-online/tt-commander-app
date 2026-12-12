@@ -167,6 +167,29 @@ describe('two viewers on one board', () => {
     await leave(a);
   });
 
+  test.each(['\x02', '\r\x02'])(
+    'the script is not typed at the prompt when another viewer’s %j arrives after the banner',
+    async (other) => {
+      const board = new SharedBoard();
+      const receive = board.receive.bind(board);
+      let asked = false;
+      // Between this viewer's Ctrl-A and its script, the other one leaves the raw REPL.
+      board.receive = (text: string) => {
+        receive(text);
+        if (!asked && text === '\x01') {
+          asked = true;
+          receive(other);
+        }
+      };
+      const a = await join(board);
+      expect(asked).toBe(true);
+      expect(board.executed.some((code) => code.includes('def dump_state():'))).toBe(true);
+      expect(board.lines.some((line) => line.includes('def dump_state():'))).toBe(false);
+      expect(board.resets).toBe(0);
+      await leave(a);
+    },
+  );
+
   test('a command is not a soft reset whatever mode the board is in', async () => {
     const board = new SharedBoard();
     const a = await join(board);

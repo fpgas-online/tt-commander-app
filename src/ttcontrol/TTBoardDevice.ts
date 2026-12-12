@@ -566,7 +566,9 @@ export class TTBoardDevice extends EventTarget {
       }
     }
     if (this.closing) return;
-    await this.writer.write(ttControl + '\x04'); // the ttcontrol.py script, executed by Ctrl+D
+    // Ctrl-A again, in the same write as the script: another viewer may have left the raw
+    // REPL since the banner, and the script would then be typed at the prompt.
+    await this.sendCommand(ttControl, false);
     await this.sendCommand('read_rom()');
     await this.syncState();
   }
