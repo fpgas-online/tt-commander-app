@@ -4,13 +4,38 @@ This fork lets the [Tiny Tapeout Commander](https://github.com/TinyTapeout/tt-co
 demo board that is plugged into a Raspberry Pi at [tinytapeout.fpgas.online](https://tinytapeout.fpgas.online),
 over a WebSocket bridge, instead of a board on your own USB port. Upstream behaviour (WebSerial) is unchanged.
 
+## Two bundles
+
+The site carries two Commanders. It gives a board's page the one that fits the SDK release that the board's boot check
+read from it (`sdk` in the check's report, and on the board's page): `Page.commander` in
+[fpgas.online-site](https://github.com/fpgas-online/fpgas.online-site/blob/main/ttsite/src/ttsite/boards.py). No board is
+configured for either. On 12 December 2026 one board, the Tiny Tapeout 3.5 one, is a legacy one. A page's
+`data-commander-js` attribute names the bundle it loads.
+
+|                             | This one                               | The legacy one                                                                                                                           |
+| --------------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| For boards that run         | SDK 2 or newer, or did not say         | an SDK older than 2: a Tiny Tapeout 3.5 chip works with nothing newer                                                                    |
+| Drives the chip             | through the board's SDK                | by the microcontroller's own pins, whatever the SDK                                                                                      |
+| Board kinds                 | `asic` and `fpga`                      | `asic`                                                                                                                                   |
+| Options of `mountCommander` | all of those below                     | no `board` and no `apiBase`: it learns what it needs from the board                                                                      |
+| Branch                      | `fpgas-online`, from upstream's `main` | `legacy-fpgas-online`, from upstream's `legacy`                                                                                          |
+| Release tag                 | `embed-vX.Y.Z`                         | `legacy-embed-vX.Y.Z`                                                                                                                    |
+| On the site                 | `/static/tt-commander/X.Y.Z/`          | `/static/tt-commander/legacy-X.Y.Z/`, with the same file names inside                                                                    |
+| Documented                  | here                                   | [README.legacy-fpgas-online.md](https://github.com/fpgas-online/tt-commander-app/blob/legacy-fpgas-online/README.legacy-fpgas-online.md) |
+
+The rest of this page is about this one.
+
+Both versions are pinned, with their checksums, in
+[fpgas.online-infra](https://github.com/fpgas-online/fpgas.online-infra/blob/main/ansible/inventory/host_vars/fpgas.online.yml) (`tt_commander_embed_version`,
+`tt_commander_legacy_embed_version`).
+
 ## Embedding
 
 ```html
-<link rel="stylesheet" href="/static/tt-commander/0.2.0/tt-commander-embed.css" />
+<link rel="stylesheet" href="/static/tt-commander/X.Y.Z/tt-commander-embed.css" />
 <div id="tt-commander"></div>
 <script type="module">
-  import { mountCommander } from '/static/tt-commander/0.2.0/tt-commander-embed.js';
+  import { mountCommander } from '/static/tt-commander/X.Y.Z/tt-commander-embed.js';
   mountCommander(document.getElementById('tt-commander'), {
     transport: { kind: 'websocket', url: `wss://${location.host}/ws/board/tt06/serial` },
     board: { slug: 'tt06', kind: 'asic', shuttle: 'tt06' },
@@ -190,14 +215,29 @@ consumed by `fpgas.online-infra`'s `ttsite` role. A manual `workflow_dispatch` r
 workflow builds `0.0.0-dev.<sha>` and uploads it as the `tt-commander-embed-dev` artifact instead
 of publishing a release.
 
+### 0.6.0
+
+- A board that answers without its Tiny Tapeout SDK, or does not answer, gets a notice that says so and what to do
+  (the last part of issue #7).
+- A board whose firmware version cannot be read gets that notice too, not the one that its firmware is too old.
+- "Reconnect" acts at once, without the back-off. The automatic retries of many viewers spread out at the longest delay too.
+- The widget has its own background colour, so its dark text can be read on a dark page.
+- One connection's close can no longer touch the next one, and each step of taking a connection down has a time limit.
+
+### 0.5.0
+
+- A badge on library designs whose synthesis differs: `Board picture may differ from the preview`.
+- `pdk_latches` is a required field of the library index.
+
+### 0.4.0
+
+- A badge on library designs with PDK latches: `PDK latch cells: may not behave as on silicon`.
+
 ### 0.3.0
 
 - The VGA library as a third design source on `fpga` boards: `GET ${apiBase}/library`, loads
   through `POST ${apiBase}/library/<id>/load`, merged project list keyed by (name, source),
   badges, index-driven pinout, search by shuttle and macro, and a 100-option cap in the picker.
-
-### 0.2.1
-
 - `csrfToken` option: `X-CSRFToken` on every non-GET request.
 
 ### 0.2.0
