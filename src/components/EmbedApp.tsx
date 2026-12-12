@@ -78,6 +78,9 @@ export function EmbedApp(props: { options: EmbedOptions }) {
   const [carrierNotice, setCarrierNotice] = createSignal<string | null>(null);
   const [firmwareOutdated, setFirmwareOutdated] = createSignal<string | null>(null);
   const [firmwareSilent, setFirmwareSilent] = createSignal(false);
+  // The board has been asked and set up (start() is done): until then the
+  // controls would act on a board that is not known yet.
+  const [ready, setReady] = createSignal(false);
   let attempt = 0;
   let connectedAt: number | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -131,6 +134,7 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     // socket's last word about them says nothing about the new one.
     setBoardPresent(null);
     setCarrierNotice(null);
+    setReady(false);
     setConn({ phase: 'connecting', attempt });
     try {
       const carrier = await makeTransport(connection);
@@ -170,7 +174,12 @@ export function EmbedApp(props: { options: EmbedOptions }) {
       connectedAt = Date.now();
       // The REPL bootstrap can fail on a carrier that dies mid-handshake; the
       // carrier's 'close' drives the reconnect, so just report it.
-      dev.start().catch((e: unknown) => console.warn('tt-commander: start failed', e));
+      dev
+        .start()
+        .catch((e: unknown) => console.warn('tt-commander: start failed', e))
+        .finally(() => {
+          if (!connection.released) setReady(true);
+        });
     } catch (e) {
       // The carrier may already be open — makeTransport() only rejects after
       // assigning `connection.transport`, and everything after it can throw too. Close it
@@ -243,6 +252,11 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     const dev = device();
     setFirmwareSilent(false);
     if (!dev) return;
+    if (dev.data.unreachable) {
+      // The board would not take the raw REPL, even after a reset.
+      setFirmwareSilent(true);
+      return;
+    }
     const v = dev.data.version;
     if (v) {
       setFirmwareSilent(!isFirmwareVersion(v));
@@ -281,9 +295,9 @@ export function EmbedApp(props: { options: EmbedOptions }) {
           <Header />
         </Show>
 
-        <Show when={conn().phase !== 'connected'}>
+        <Show when={conn().phase !== 'connected' || !ready()}>
           <Alert severity={conn().phase === 'waiting' ? 'warning' : 'info'} sx={{ my: 1 }}>
-            <Show when={conn().phase === 'connecting'}>Connecting to the board…</Show>
+            <Show when={conn().phase !== 'waiting'}>Connecting to the board…</Show>
             <Show when={waiting()}>
               {(c) =>
                 `Disconnected (${c().reason}). Retrying in ${Math.round(c().retryInMs / 1000)} s (attempt ${c().attempt}).`
@@ -331,7 +345,7 @@ export function EmbedApp(props: { options: EmbedOptions }) {
           </Alert>
         </Show>
 
-        <Show when={device()}>
+        <Show when={ready() && device()}>
           {(dev) => (
             <BoardCommander
               device={dev()}

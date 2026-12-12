@@ -5,7 +5,13 @@ import os
 import sys
 import machine
 
-_tt_timers = dict()
+# This script is loaded again by every viewer that connects to a board that keeps
+# running. The monitors an earlier load started are in this dict: keep it, or
+# their next tick finds nothing and stops them for everybody.
+try:
+    _tt_timers
+except NameError:
+    _tt_timers = dict()
 
 
 def report(dict_or_key: dict, val: str = None):
@@ -83,11 +89,12 @@ def dump_state():
         "tt.design": design,
         "tt.subtile": subtile,
         "tt.clk_freq": hz,
-        "tt.mode": tt.mode_str,
     }
     for io in [tt.ui_in, tt.uo_out, tt.uio_in]:
         vals[f"tt.{io.port.name}"] = int(io.value)
 
+    # A MicroPython dict keeps no order, and the viewer needs tt.mode before tt.ui_in.
+    report("tt.mode", tt.mode_str)
     report(vals)
 
 

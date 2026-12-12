@@ -3,7 +3,7 @@
 
 import { createStore } from 'solid-js/store';
 import { boardInfo } from '~/model/board';
-import { updateDeviceState } from '~/model/DeviceState';
+import { deviceState, updateDeviceState } from '~/model/DeviceState';
 import { safeCompareVersions } from '~/model/firmware';
 import {
   DaemonError,
@@ -77,6 +77,51 @@ async function within<T>(ms: number, what: string, step: Promise<T> | undefined)
   }
 }
 
+/**
+ * How long start() waits for the answer to each of its questions before it
+ * asks again in a firmer way. The answer has to cross the viewer's link, the
+ * Pi's bridge and the board: with a round trip of 300 ms, a WebSocket that has
+ * only just opened and one lost segment (a retransmission after about 1 s) it
+ * can take close to a second. Three tries make 3 s of silence before the board
+ * is reset, which is not undone.
+ */
+const ANSWER_WAIT_MS = 1000;
+
+/**
+ * What each try sends before the question, gentlest first. Ctrl-B comes first
+ * because the commonest state of a board that somebody else is using is the raw
+ * REPL, which that viewer's page leaves it in: Ctrl-B leaves it, and at the
+ * friendly prompt it only prints the banner again. A board in the raw REPL does
+ * not answer a question until it is told to run it (Ctrl-D, which at the
+ * friendly prompt is the reset).
+ */
+const TRIES = [
+  '\x02', // Ctrl-B: leaves a raw REPL
+  '\x02', // once more, for a link that lost the first
+  '\x03\x03', // Ctrl-C twice: ends a program that is running
+];
+
+/**
+ * A board that has printed its boot line is starting up and answers when it is
+ * up: it is asked once a second for this long, and is not interrupted.
+ */
+const BOOT_WAIT_MS = 6000;
+
+/**
+ * How long start() waits for the raw REPL after it has soft-reset the board. The SDK
+ * takes 3 to 5 s to start and reads no input in that time. It must not be interrupted:
+ * a Ctrl-C ends its main.py, and then the board has no `tt` until its next start.
+ */
+const RESET_WAIT_MS = 10000;
+
+/** The line the board prints when it enters the raw REPL, with what may precede it on the line. */
+// eslint-disable-next-line no-control-regex
+const RAW_BANNER = /^[\x04>]*raw REPL; CTRL-B to exit\r?$/;
+
+const QUESTION = 'print(f"tt.sdk_version={tt.version}")\r\n';
+
+type Wait = 'version' | 'boot' | 'timeout';
+
 export class TTBoardDevice extends EventTarget {
   private reader?: ReadableStreamDefaultReader<string>;
   private terminalReader?: ReadableStreamDefaultReader<string>;
@@ -93,6 +138,17 @@ export class TTBoardDevice extends EventTarget {
   readonly data;
   private terminalListener: TerminalListener | null = null;
   private setData;
+  private waiters = new Set<() => void>();
+  private closing = false;
+  /**
+   * The state reads this viewer asked for and has not had an answer to, oldest first.
+   * An answer takes the oldest; the panel takes it over only if it is the answer to the
+   * newest read and that read was asked after the last press (true), so that no press is
+   * undone and no answer to an older question is taken for the newest.
+   */
+  private stateReads: boolean[] = [];
+  /** How many raw-REPL banners the board has printed: the proof that it is in the raw REPL. */
+  private banners = 0;
 
   constructor(readonly transport: SerialTransport) {
     super();
@@ -101,6 +157,8 @@ export class TTBoardDevice extends EventTarget {
       version: null as string | null,
       shuttle: null as string | null,
       romCommit: null as string | null,
+      /** The board did not take the raw REPL, even after a reset: nothing can be sent to it. */
+      unreachable: false,
       logs: [] as ILogEntry[],
       factoryTest: { status: 'idle', message: '' } as IFactoryTestState,
       /** Last failure reported by the FPGA daemon, shown in the Config tab. */
@@ -127,10 +185,14 @@ export class TTBoardDevice extends EventTarget {
     if (log) {
       this.addLogEntry({ text: command, sent: true });
     }
-    await this.writer?.write(`${command}\x04`);
+    // Ctrl-A first, in the same write: Ctrl-D runs the command in the raw REPL but
+    // is a soft reset at the friendly prompt, and another viewer (or the Pi's
+    // daemon) may have left the board there since this viewer last looked.
+    await this.writer?.write(`\x01${command}\x04`);
   }
 
   async syncState() {
+    this.stateReads.push(true);
     await this.sendCommand('dump_state()');
   }
 
@@ -252,6 +314,8 @@ export class TTBoardDevice extends EventTarget {
   }
 
   async writeUIIn(value: number) {
+    // Every read asked so far answers with the board as it was before this press.
+    this.stateReads = this.stateReads.map(() => false);
     await this.sendCommand(`write_ui_in(0b${value.toString(2).padStart(8, '0')})`);
   }
 
@@ -284,8 +348,7 @@ export class TTBoardDevice extends EventTarget {
   async detachTerminal() {
     this.terminalListener = null;
     await this.writer?.write('\x03\x03'); // Send Ctrl+C twice to stop any running program.
-    await this.writer?.write('\x01'); // Send Ctrl+A to enter RAW REPL mode.
-    await this.syncState();
+    await this.syncState(); // enters the raw REPL, as every command does
     this.terminalDetachedResolve?.();
   }
 
@@ -296,6 +359,7 @@ export class TTBoardDevice extends EventTarget {
   private processInput(line: string) {
     if (line.startsWith('BOOT: ')) {
       this.setData('boot', true);
+      this.wake();
       return;
     }
 
@@ -303,11 +367,26 @@ export class TTBoardDevice extends EventTarget {
     switch (name) {
       case 'tt.sdk_version':
         this.setData('version', value.replace(/^release_v/, ''));
+        this.wake();
         break;
 
       case 'tt.mode':
         updateDeviceState({ uiInEnabled: value === 'ASIC_RP_CONTROL' });
         break;
+
+      // Comes after tt.mode. In manual mode these are the board's switches, which
+      // are not what this panel drives.
+      case 'tt.ui_in': {
+        // Only the answer to the newest read counts, and only if no press came after it was asked.
+        const fresh = this.stateReads.shift() === true && this.stateReads.length === 0;
+        if (fresh && deviceState.uiInEnabled && /^\d+\r?$/.test(value ?? '')) {
+          const bits = parseInt(value, 10);
+          updateDeviceState({
+            uiIn: ['0', '1', '2', '3', '4', '5', '6', '7'].filter((_, i) => bits & (1 << i)),
+          });
+        }
+        break;
+      }
 
       case 'tt.uo_out':
         updateDeviceState({ uoOutValue: parseInt(value, 10) });
@@ -364,6 +443,104 @@ export class TTBoardDevice extends EventTarget {
     }
   }
 
+  /** Ends every wait that is under way: the answer will not come, or does not matter. */
+  private wake() {
+    for (const w of [...this.waiters]) w();
+  }
+
+  /**
+   * Waits until the board has said its version, or (when `bootCounts`) printed
+   * its boot line, or `ms` have passed, or the device is closing.
+   */
+  private waitForAnswer(ms: number, bootCounts: boolean): Promise<Wait> {
+    const now = (): Wait | null =>
+      this.data.version != null ? 'version' : bootCounts && this.data.boot ? 'boot' : null;
+    const already = now();
+    if (already) return Promise.resolve(already);
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.waiters.delete(check);
+        resolve(now() ?? 'timeout');
+      };
+      const check = () => {
+        if (now() || this.closing) done();
+      };
+      const timer = setTimeout(done, ms);
+      this.waiters.add(check);
+    });
+  }
+
+  /**
+   * Asks the board for its SDK version, gently first, and resolves true as soon
+   * as it answers. It resolves false only for a board that stayed silent through
+   * every try, which is the only board that should be reset. A board that is
+   * booting is asked once a second until it answers, and not interrupted.
+   */
+  private async askForVersion(): Promise<boolean> {
+    let waited: Wait = 'timeout';
+    let interrupted = false;
+    for (const prefix of TRIES) {
+      if (this.closing) return false;
+      if (prefix.includes('\x03')) interrupted = true;
+      // The leading newline gives the question a fresh prompt.
+      await this.writer?.write(`${prefix}\n${QUESTION}`);
+      waited = await this.waitForAnswer(ANSWER_WAIT_MS, true);
+      if (waited !== 'timeout') break;
+    }
+    // A board that was sent Ctrl-C was not left alone to boot: it is not waited for.
+    if (waited === 'boot' && !interrupted) {
+      const until = Date.now() + BOOT_WAIT_MS;
+      while (this.data.version == null && Date.now() < until && !this.closing) {
+        await this.writer?.write(`\n${QUESTION}`);
+        await this.waitForAnswer(ANSWER_WAIT_MS, false);
+      }
+    }
+    return this.data.version != null;
+  }
+
+  /** The soft reset for a board that does not answer. */
+  private async softReset() {
+    // Send Ctrl+C twice to stop any running program,
+    // followed by Ctrl+B to exit RAW REPL mode (if it was entered),
+    // and finally Ctrl+D to soft reset the board.
+    await this.writer?.write('\x03\x03\x02');
+    if (this.closing) return;
+    await this.writer?.write('\x04');
+  }
+
+  /**
+   * Gets the board into the raw REPL and waits for it to say so (its banner).
+   * Ctrl-A alone first; if the banner does not come, Ctrl-C twice and Ctrl-A again.
+   * A board that has just been reset is only asked with Ctrl-A, once a second.
+   */
+  private async enterRawRepl(afterReset: boolean): Promise<boolean> {
+    const until = Date.now() + (afterReset ? RESET_WAIT_MS : 3 * ANSWER_WAIT_MS);
+    for (let i = 0; i === 0 || Date.now() < until; i++) {
+      if (this.closing) return false;
+      const seen = this.banners;
+      await this.writer?.write(i && !afterReset ? '\x03\x03\x01' : '\x01');
+      if (await this.waitForBanner(seen, ANSWER_WAIT_MS)) return true;
+    }
+    return false;
+  }
+
+  private waitForBanner(seen: number, ms: number): Promise<boolean> {
+    if (this.banners !== seen) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.waiters.delete(check);
+        resolve(this.banners !== seen);
+      };
+      const check = () => {
+        if (this.banners !== seen || this.closing) done();
+      };
+      const timer = setTimeout(done, ms);
+      this.waiters.add(check);
+    });
+  }
+
   async start() {
     void this.run();
 
@@ -374,30 +551,29 @@ export class TTBoardDevice extends EventTarget {
     // at any moment); close() still awaits it, this only keeps the rejection
     // from surfacing as an unhandled one when close() is never reached.
     this.writableStreamClosed.catch(() => {});
-    if (this.data.version == null) {
-      await this.writer.write('\n'); // Send a newlines to get REPL prompt.
-      await this.writer.write('print(f"tt.sdk_version={tt.version}")\r\n');
-      await new Promise((resolve) => setTimeout(resolve, 100)); // Wait for the response.
+    let reset = false;
+    if (this.data.version == null && !(await this.askForVersion())) {
+      if (this.closing) return;
+      await this.softReset();
+      reset = true;
     }
-    if (this.data.boot) {
-      // Wait for the board to finish booting, up to 6 seconds:
-      for (let i = 0; i < 60; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        if (this.data.version) {
-          break;
-        }
-      }
+    // The script is sent only to a board that has said it is in the raw REPL. A board
+    // that answered the question may be running something that never reads its input
+    // (an unfinished block that Ctrl-B ran, say): the script would fill its input buffer
+    // and Ctrl-C could no longer arrive.
+    let raw = await this.enterRawRepl(reset);
+    if (!raw && !reset && !this.closing) {
+      await this.softReset();
+      raw = await this.enterRawRepl(true);
     }
-    if (this.data.version == null) {
-      // The following sequence tries to ensure clean reboot:
-      // Send Ctrl+C twice to stop any running program,
-      // followed by Ctrl+B to exit RAW REPL mode (if it was entered),
-      // and finally Ctrl+D to soft reset the board.
-      await this.writer.write('\x03\x03\x02');
-      await this.writer.write('\x04');
+    if (this.closing) return;
+    if (!raw) {
+      this.setData('unreachable', true);
+      return;
     }
-    await this.writer.write('\x01'); // Send Ctrl+A to enter RAW REPL mode.
-    await this.writer.write(ttControl + '\x04'); // Send the ttcontrol.py script and execute it.
+    // Ctrl-A again, in the same write as the script: another viewer may have left the raw
+    // REPL since the banner, and the script would then be typed at the prompt.
+    await this.sendCommand(ttControl, false);
     await this.sendCommand('read_rom()');
     await this.syncState();
   }
@@ -409,8 +585,9 @@ export class TTBoardDevice extends EventTarget {
       /* eslint-disable no-control-regex */
       return (
         value
-          // Remove the OK responses:
-          .replace(/^(\x04+>OK)+\x04*/, '')
+          // Remove the OK responses (each command's Ctrl-A makes the board print the
+          // banner and a prompt before its OK):
+          .replace(/^(\x04*>OK)+\x04*/, '')
           // Remove ANSI escape codes:
           .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
       );
@@ -447,6 +624,13 @@ export class TTBoardDevice extends EventTarget {
             break outer;
           }
           if (value && !this.terminalListener) {
+            // Every command enters the raw REPL again, and the board says so each
+            // time: that line is not news, and would fill the log.
+            if (RAW_BANNER.test(value)) {
+              this.banners += 1;
+              this.wake();
+              continue;
+            }
             const cleanValue = cleanupRawREPL(value);
             this.processInput(cleanValue);
             this.addLogEntry({ text: cleanValue, sent: false });
@@ -478,6 +662,8 @@ export class TTBoardDevice extends EventTarget {
   }
 
   async close() {
+    this.closing = true;
+    this.wake();
     // Every step here can reject once the carrier is gone (cancelling an
     // errored reader, writing to or closing a broken writer, closing a socket
     // that already died). No single failure may abort the rest of the
