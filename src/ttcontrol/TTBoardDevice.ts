@@ -369,7 +369,7 @@ export class TTBoardDevice extends EventTarget {
 
       // Comes after tt.mode. In manual mode these are the board's switches, which
       // are not what this panel drives.
-      case 'tt.ui_in':
+      case 'tt.ui_in': {
         // Only the answer to the newest read counts, and only if no press came after it was asked.
         const fresh = this.stateReads.shift() === true && this.stateReads.length === 0;
         if (fresh && deviceState.uiInEnabled && /^\d+\r?$/.test(value ?? '')) {
@@ -379,6 +379,7 @@ export class TTBoardDevice extends EventTarget {
           });
         }
         break;
+      }
 
       case 'tt.uo_out':
         updateDeviceState({ uoOutValue: parseInt(value, 10) });
