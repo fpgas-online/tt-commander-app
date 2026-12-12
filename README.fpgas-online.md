@@ -209,8 +209,11 @@ A new connection asks the board for `tt.sdk_version` and goes on the moment it a
 reset a board that answers. The tries, each given 1 s (the answer crosses the viewer's link, the Pi's
 bridge and the board: a 300 ms round trip plus one retransmitted segment is about a second):
 
-1. a newline and the question (the board is at the prompt, or has a half-typed line, which the newline runs);
-2. at 1 s, Ctrl-B first (leaves a raw REPL that a broken connection left behind), then the question;
+1. Ctrl-B, a newline and the question. A board that another viewer's page left in the raw REPL (the
+   usual state of a board in use) does not answer a question until it is told to run it; Ctrl-B leaves
+   the raw REPL, and at the prompt it only prints the banner again. A half-typed line is run by the
+   newline, as before;
+2. at 1 s, the same again, for a link that lost the first;
 3. at 2 s, Ctrl-C twice (ends a running program), then the question;
 4. at 3 s of silence, and only then, the soft reset: Ctrl-C, Ctrl-C, Ctrl-B, Ctrl-D.
 
@@ -220,11 +223,19 @@ controls until this and the loading of the board script (`ttcontrol.py`, which k
 earlier load started) are done. The wait is the same for a board on a USB cable that stays silent
 (3 s, not 100 ms); a board that answers at once is not made to wait at all.
 
+**Every command enters the raw REPL itself.** Ctrl-D runs a command in the raw REPL but is the soft
+reset at the friendly prompt, and another viewer (or the Pi's daemon, which ends each of its sessions
+with Ctrl-B) may have left the board at the prompt since this viewer looked. So each command is sent as
+one write, Ctrl-A, the command, Ctrl-D, which no other viewer's bytes can split. In the raw REPL
+Ctrl-A prints `raw REPL; CTRL-B to exit` and a prompt and drops a half-filled buffer (MicroPython,
+`pyexec.c`); the page leaves that line out of its log and reads the `>OK` that follows it.
+
 What a second viewer still does to the first one: every viewer's bytes reach the one board and every
 board byte reaches every viewer, so the question and its answer appear in the first viewer's REPL and
-log; entering the raw REPL (Ctrl-A) takes a viewer whose REPL tab is open out of the friendly prompt
-until that tab is opened again; and when any viewer leaves, its teardown sends Ctrl-C, Ctrl-C, Ctrl-B
-to the board for all of them.
+log; a newline runs a half-typed line; any command (this one's script load included) puts a viewer whose
+REPL tab is open into the raw REPL until that tab is opened again; and when a viewer leaves, its teardown
+sends Ctrl-C, Ctrl-C, Ctrl-B (which ends another viewer's running program) and `stop_all_monitoring()`
+(which stops the monitors for everybody). None of them resets the board.
 
 ## Development
 
