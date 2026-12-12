@@ -24,17 +24,27 @@ import { TTBoardDevice } from './TTBoardDevice';
  */
 class NullAfterErrorTransport extends EventTarget implements SerialTransport {
   state: TransportState = 'open';
-  readableReads = 0;
+  /** How many times the device started reading from the carrier's stream. */
+  pipes = 0;
   writable = new WritableStream<Uint8Array>();
   private controller!: ReadableStreamDefaultController<Uint8Array>;
-  private stream: ReadableStream<Uint8Array> | null = new ReadableStream<Uint8Array>({
-    start: (c) => {
-      this.controller = c;
-    },
-  });
+  private stream: ReadableStream<Uint8Array> | null = this.makeStream();
+
+  private makeStream() {
+    const stream = new ReadableStream<Uint8Array>({
+      start: (c) => {
+        this.controller = c;
+      },
+    });
+    const pipeTo = stream.pipeTo.bind(stream);
+    stream.pipeTo = (...args) => {
+      this.pipes += 1;
+      return pipeTo(...args);
+    };
+    return stream;
+  }
 
   get readable(): ReadableStream<Uint8Array> {
-    this.readableReads += 1;
     // Typed non-null by the interface; null is the real-world Web Serial state
     // this guard exists for.
     return this.stream as ReadableStream<Uint8Array>;
@@ -139,9 +149,9 @@ describe('TTBoardDevice.run', () => {
 
     await expect(loop).resolves.toBeUndefined();
     expect(closed).toHaveBeenCalledTimes(1);
-    // Iteration 1: loop condition + pipe. Iteration 2: the condition that,
-    // seeing null, ends the loop instead of re-piping.
-    expect(transport.readableReads).toBe(3);
+    // The device read the carrier's stream once, and did not go back for
+    // another when the carrier lost it: how often it looked is its own business.
+    expect(transport.pipes).toBe(1);
   });
 });
 
