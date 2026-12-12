@@ -20,6 +20,8 @@ export default defineConfig({
   },
 
   define: {
+    // LazyReplPanel asks for this file again, under a new address, when it failed to load.
+    __REPL_CHUNK__: JSON.stringify('tt-commander-embed-ReplPanel.js'),
     __COMMIT_HASH__: JSON.stringify(commitHash),
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
     // Vite leaves `process.env.NODE_ENV` alone in library mode (it expects the
@@ -45,7 +47,15 @@ export default defineConfig({
       fileName: () => 'tt-commander-embed.js',
     },
     rollupOptions: {
-      output: { assetFileNames: 'tt-commander-embed.[ext]' },
+      // The REPL chunk imports what it shares with the entry from the entry itself.
+      // Without this Rollup keeps the entry's exports exactly as written, so it
+      // makes the entry a stub that loads a second file first: one more round trip.
+      preserveEntrySignatures: 'allow-extension',
+      output: {
+        assetFileNames: 'tt-commander-embed.[ext]',
+        // Chunks load next to the entry, named so that release-embed.yml can pack them.
+        chunkFileNames: 'tt-commander-embed-[name].js',
+      },
     },
   },
 });
