@@ -10,15 +10,15 @@ The site carries two Commanders. It gives a board's page the one that fits the S
 (`Page.commander` in [fpgas.online-site](https://github.com/fpgas-online/fpgas.online-site)); no board is configured for
 either.
 
-|                        | This one                                                 | The legacy one                                                                                                                             |
-| ---------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| For boards that run    | SDK 2 or newer, or did not say                           | an SDK older than 2: a Tiny Tapeout 3.5 chip works with nothing newer                                                                      |
-| Drives the chip        | through the board's SDK                                  | by the microcontroller's own pins, whatever the SDK                                                                                        |
-| Board kinds            | `asic` and `fpga`                                        | `asic`                                                                                                                                     |
-| Branch                 | `fpgas-online`, from upstream's `main`                   | `legacy-fpgas-online`, from upstream's `legacy`                                                                                            |
-| Release tag            | `embed-vX.Y.Z`                                           | `legacy-embed-vX.Y.Z`                                                                                                                      |
-| On the site            | `/static/tt-commander/X.Y.Z/`                            | `/static/tt-commander/legacy-X.Y.Z/`, with the same file names inside                                                                      |
-| Documented             | here                                                     | [README.legacy-fpgas-online.md](https://github.com/fpgas-online/tt-commander-app/blob/legacy-fpgas-online/README.legacy-fpgas-online.md) |
+|                     | This one                               | The legacy one                                                                                                                           |
+| ------------------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| For boards that run | SDK 2 or newer, or did not say         | an SDK older than 2: a Tiny Tapeout 3.5 chip works with nothing newer                                                                    |
+| Drives the chip     | through the board's SDK                | by the microcontroller's own pins, whatever the SDK                                                                                      |
+| Board kinds         | `asic` and `fpga`                      | `asic`                                                                                                                                   |
+| Branch              | `fpgas-online`, from upstream's `main` | `legacy-fpgas-online`, from upstream's `legacy`                                                                                          |
+| Release tag         | `embed-vX.Y.Z`                         | `legacy-embed-vX.Y.Z`                                                                                                                    |
+| On the site         | `/static/tt-commander/X.Y.Z/`          | `/static/tt-commander/legacy-X.Y.Z/`, with the same file names inside                                                                    |
+| Documented          | here                                   | [README.legacy-fpgas-online.md](https://github.com/fpgas-online/tt-commander-app/blob/legacy-fpgas-online/README.legacy-fpgas-online.md) |
 
 Both versions are pinned, with their checksums, in
 [fpgas.online-infra](https://github.com/fpgas-online/fpgas.online-infra) (`tt_commander_embed_version`,
