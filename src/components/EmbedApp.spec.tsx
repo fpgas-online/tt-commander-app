@@ -422,6 +422,57 @@ describe('mountCommander connection handling', () => {
     FakeWebSocket.last.serverBinary(Uint8Array.from(text, (c) => c.charCodeAt(0)));
   }
 
+  test('a start() of a replaced connection that finishes late does not make the new one ready', async () => {
+    const finish: (() => void)[] = [];
+    vi.spyOn(TTBoardDevice.prototype, 'start').mockImplementation(
+      () => new Promise<void>((resolve) => finish.push(resolve)),
+    );
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    FakeWebSocket.last.serverClose(1011, 'board disconnected');
+    await vi.advanceTimersByTimeAsync(1100);
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    expect(finish).toHaveLength(2);
+
+    finish[0]();
+    await flush();
+    expect(el.textContent).toMatch(/Connecting to the board/);
+    expect(el.textContent).not.toMatch(/Shuttle:/);
+
+    finish[1]();
+    await flush();
+    expect(el.textContent).toMatch(/Shuttle:/);
+    unmount();
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+
+  test('a reconnect clears ready: the new connection shows connecting until its own start() is done', async () => {
+    const finish: (() => void)[] = [];
+    vi.spyOn(TTBoardDevice.prototype, 'start').mockImplementation(
+      () => new Promise<void>((resolve) => finish.push(resolve)),
+    );
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    finish[0]();
+    await flush();
+    expect(el.textContent).toMatch(/Shuttle:/);
+
+    FakeWebSocket.last.serverClose(1011, 'board disconnected');
+    await vi.advanceTimersByTimeAsync(1100);
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    expect(finish).toHaveLength(2);
+    expect(el.textContent).toMatch(/Connecting to the board/);
+    expect(el.textContent).not.toMatch(/Shuttle:/);
+    unmount();
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+
   test('a close that the previous device reports late leaves the new connection alone', async () => {
     const start = vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
     const { el, unmount } = mount();
