@@ -70,8 +70,8 @@ Options:
   typography and colours. The widget scopes what it needs (border-box, the theme font) to its
   own root element, so give the mount point whatever width and spacing your layout wants.
 - The page must provide the Roboto font (the bundle does not fetch Google Fonts).
-- `tt-commander-embed.js.map` ships alongside the bundle; serve it next to the `.js` if you
-  want readable stack traces.
+- Each `.js` file ships with its `.js.map` (`tt-commander-embed.js.map` and
+  `tt-commander-embed-ReplPanel.js.map`); serve them next to the `.js` files if you want readable stack traces.
 - **The bundle is two JavaScript files.** The terminal of the REPL tab (xterm) is a second file,
   `tt-commander-embed-ReplPanel.js`, that the entry fetches the first time a visitor opens that tab. Serve
   every file of the release from one directory, as the tarball unpacks, and import the entry by its plain
