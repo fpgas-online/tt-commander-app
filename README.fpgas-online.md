@@ -203,6 +203,29 @@ in the banner reconnects immediately. Each new connection re-runs the REPL boots
 the previous board-presence state; daemon `{"event":"error",...}` frames and carrier errors are
 shown in a dismissible alert.
 
+### Connecting to a board that is already running
+
+A new connection asks the board for `tt.sdk_version` and goes on the moment it answers; it does not
+reset a board that answers. The tries, each given 1 s (the answer crosses the viewer's link, the Pi's
+bridge and the board: a 300 ms round trip plus one retransmitted segment is about a second):
+
+1. a newline and the question (the board is at the prompt, or has a half-typed line, which the newline runs);
+2. at 1 s, Ctrl-B first (leaves a raw REPL that a broken connection left behind), then the question;
+3. at 2 s, Ctrl-C twice (ends a running program), then the question;
+4. at 3 s of silence, and only then, the soft reset: Ctrl-C, Ctrl-C, Ctrl-B, Ctrl-D.
+
+A board that has printed its boot line is asked once a second for up to 6 s and is not interrupted;
+if it is still silent after that, it is reset. The page shows "Connecting to the board…" and no
+controls until this and the loading of the board script (`ttcontrol.py`, which keeps the monitors an
+earlier load started) are done. The wait is the same for a board on a USB cable that stays silent
+(3 s, not 100 ms); a board that answers at once is not made to wait at all.
+
+What a second viewer still does to the first one: every viewer's bytes reach the one board and every
+board byte reaches every viewer, so the question and its answer appear in the first viewer's REPL and
+log; entering the raw REPL (Ctrl-A) takes a viewer whose REPL tab is open out of the friendly prompt
+until that tab is opened again; and when any viewer leaves, its teardown sends Ctrl-C, Ctrl-C, Ctrl-B
+to the board for all of them.
+
 ## Development
 
 ```bash
