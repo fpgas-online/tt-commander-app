@@ -563,6 +563,38 @@ describe('mountCommander connection handling', () => {
     unmount();
   });
 
+  test('a connection whose carrier opens after it was replaced is not started', async () => {
+    const start = vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    const reconnect = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Reconnect',
+    )!;
+    const press = () =>
+      (reconnect as unknown as { $$click: (ev: Event) => void }).$$click(new Event('click'));
+    reconnect.click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const second = FakeWebSocket.last;
+    // The second carrier will not go away when asked, and opens after all.
+    vi.spyOn(second, 'close').mockImplementation(() => {});
+    press();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    second.serverOpen();
+    await flush();
+
+    // The first and the third connection were started; the replaced second one was not.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(start).toHaveBeenCalledTimes(2);
+    unmount();
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+
   test('a connection that fails late does not close the one that replaced it', async () => {
     vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
     // The first device is slow to close, so its Reconnect has not yet opened
