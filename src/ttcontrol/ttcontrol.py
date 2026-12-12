@@ -5,7 +5,13 @@ import os
 import sys
 import machine
 
-_tt_timers = dict()
+# This script is loaded again by every viewer that connects to a board that keeps
+# running. The monitors an earlier load started are in this dict: keep it, or
+# their next tick finds nothing and stops them for everybody.
+try:
+    _tt_timers
+except NameError:
+    _tt_timers = dict()
 
 
 def report(dict_or_key: dict, val: str = None):

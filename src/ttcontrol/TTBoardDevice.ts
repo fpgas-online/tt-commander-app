@@ -77,6 +77,33 @@ async function within<T>(ms: number, what: string, step: Promise<T> | undefined)
   }
 }
 
+/**
+ * How long start() waits for the answer to each of its questions before it
+ * asks again in a firmer way. The answer has to cross the viewer's link, the
+ * Pi's bridge and the board: with a round trip of 300 ms, a WebSocket that has
+ * only just opened and one lost segment (a retransmission after about 1 s) it
+ * can take close to a second. Three tries make 3 s of silence before the board
+ * is reset, which is not undone.
+ */
+const ANSWER_WAIT_MS = 1000;
+
+/** What each try sends before the question, gentlest first. */
+const TRIES = [
+  '', // the board may be at the prompt
+  '\x02', // Ctrl-B: leaves a raw REPL somebody's broken connection left behind
+  '\x03\x03', // Ctrl-C twice: ends a program that is running
+];
+
+/**
+ * A board that has printed its boot line is starting up and answers when it is
+ * up: it is asked once a second for this long, and is not interrupted.
+ */
+const BOOT_WAIT_MS = 6000;
+
+const QUESTION = 'print(f"tt.sdk_version={tt.version}")\r\n';
+
+type Wait = 'version' | 'boot' | 'timeout';
+
 export class TTBoardDevice extends EventTarget {
   private reader?: ReadableStreamDefaultReader<string>;
   private terminalReader?: ReadableStreamDefaultReader<string>;
@@ -93,6 +120,8 @@ export class TTBoardDevice extends EventTarget {
   readonly data;
   private terminalListener: TerminalListener | null = null;
   private setData;
+  private waiters = new Set<() => void>();
+  private closing = false;
 
   constructor(readonly transport: SerialTransport) {
     super();
@@ -296,6 +325,7 @@ export class TTBoardDevice extends EventTarget {
   private processInput(line: string) {
     if (line.startsWith('BOOT: ')) {
       this.setData('boot', true);
+      this.wake();
       return;
     }
 
@@ -303,6 +333,7 @@ export class TTBoardDevice extends EventTarget {
     switch (name) {
       case 'tt.sdk_version':
         this.setData('version', value.replace(/^release_v/, ''));
+        this.wake();
         break;
 
       case 'tt.mode':
@@ -364,6 +395,59 @@ export class TTBoardDevice extends EventTarget {
     }
   }
 
+  /** Ends every wait that is under way: the answer will not come, or does not matter. */
+  private wake() {
+    for (const w of [...this.waiters]) w();
+  }
+
+  /**
+   * Waits until the board has said its version, or (when `bootCounts`) printed
+   * its boot line, or `ms` have passed, or the device is closing.
+   */
+  private waitForAnswer(ms: number, bootCounts: boolean): Promise<Wait> {
+    const now = (): Wait | null =>
+      this.data.version != null ? 'version' : bootCounts && this.data.boot ? 'boot' : null;
+    const already = now();
+    if (already) return Promise.resolve(already);
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.waiters.delete(check);
+        resolve(now() ?? 'timeout');
+      };
+      const check = () => {
+        if (now() || this.closing) done();
+      };
+      const timer = setTimeout(done, ms);
+      this.waiters.add(check);
+    });
+  }
+
+  /**
+   * Asks the board for its SDK version, gently first, and resolves true as soon
+   * as it answers. It resolves false only for a board that stayed silent through
+   * every try, which is the only board that should be reset. A board that is
+   * booting is asked once a second until it answers, and not interrupted.
+   */
+  private async askForVersion(): Promise<boolean> {
+    let waited: Wait = 'timeout';
+    for (const prefix of TRIES) {
+      if (this.closing) return false;
+      // The leading newline gives the question a fresh prompt.
+      await this.writer?.write(`${prefix}\n${QUESTION}`);
+      waited = await this.waitForAnswer(ANSWER_WAIT_MS, true);
+      if (waited !== 'timeout') break;
+    }
+    if (waited === 'boot') {
+      const until = Date.now() + BOOT_WAIT_MS;
+      while (this.data.version == null && Date.now() < until && !this.closing) {
+        await this.writer?.write(`\n${QUESTION}`);
+        await this.waitForAnswer(ANSWER_WAIT_MS, false);
+      }
+    }
+    return this.data.version != null;
+  }
+
   async start() {
     void this.run();
 
@@ -374,28 +458,17 @@ export class TTBoardDevice extends EventTarget {
     // at any moment); close() still awaits it, this only keeps the rejection
     // from surfacing as an unhandled one when close() is never reached.
     this.writableStreamClosed.catch(() => {});
-    if (this.data.version == null) {
-      await this.writer.write('\n'); // Send a newlines to get REPL prompt.
-      await this.writer.write('print(f"tt.sdk_version={tt.version}")\r\n');
-      await new Promise((resolve) => setTimeout(resolve, 100)); // Wait for the response.
-    }
-    if (this.data.boot) {
-      // Wait for the board to finish booting, up to 6 seconds:
-      for (let i = 0; i < 60; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        if (this.data.version) {
-          break;
-        }
-      }
-    }
-    if (this.data.version == null) {
-      // The following sequence tries to ensure clean reboot:
+    if (this.data.version == null && !(await this.askForVersion())) {
+      if (this.closing) return;
+      // The board did not answer in any way. The following sequence tries to
+      // ensure clean reboot:
       // Send Ctrl+C twice to stop any running program,
       // followed by Ctrl+B to exit RAW REPL mode (if it was entered),
       // and finally Ctrl+D to soft reset the board.
       await this.writer.write('\x03\x03\x02');
       await this.writer.write('\x04');
     }
+    if (this.closing) return;
     await this.writer.write('\x01'); // Send Ctrl+A to enter RAW REPL mode.
     await this.writer.write(ttControl + '\x04'); // Send the ttcontrol.py script and execute it.
     await this.sendCommand('read_rom()');
@@ -478,6 +551,8 @@ export class TTBoardDevice extends EventTarget {
   }
 
   async close() {
+    this.closing = true;
+    this.wake();
     // Every step here can reject once the carrier is gone (cancelling an
     // errored reader, writing to or closing a broken writer, closing a socket
     // that already died). No single failure may abort the rest of the
