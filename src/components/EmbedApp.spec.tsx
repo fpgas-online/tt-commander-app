@@ -449,6 +449,27 @@ describe('mountCommander connection handling', () => {
     unmount();
   });
 
+  test('Reconnect says so while the old connection is still closing', async () => {
+    vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
+    let closed!: () => void;
+    vi.spyOn(TTBoardDevice.prototype, 'close').mockReturnValue(
+      new Promise<void>((resolve) => (closed = resolve)),
+    );
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+
+    [...el.querySelectorAll('button')].find((b) => b.textContent === 'Reconnect')!.click();
+    await flush();
+
+    expect(el.textContent).toMatch(/Connecting/);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    closed();
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    unmount();
+  });
+
   test.each([
     ['that has no SDK', 'tt.sdk_version=unknown\r\n', 100],
     ['that never answers', '', 20_000],

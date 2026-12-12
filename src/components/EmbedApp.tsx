@@ -189,6 +189,8 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     connectedAt = null;
     // This teardown is ours: don't let it schedule a back-off retry as well.
     releaseCurrent();
+    // Closing a board that has stalled takes some seconds: say so meanwhile.
+    setConn({ phase: 'connecting', attempt });
     const dev = device();
     setDevice(null);
     void (async () => {
