@@ -470,6 +470,39 @@ describe('mountCommander connection handling', () => {
     unmount();
   });
 
+  test('unmounting while the carrier is still opening closes it', async () => {
+    const { unmount } = mount();
+    const socket = FakeWebSocket.last;
+    expect(socket.readyState).toBe(FakeWebSocket.CONNECTING);
+
+    unmount();
+
+    expect(socket.readyState).toBe(FakeWebSocket.CLOSED);
+  });
+
+  test('Reconnect with no device on the page closes the carrier it was opening or holding', async () => {
+    vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
+    // The device's own close never finishes: only the carrier's close can end the socket.
+    vi.spyOn(TTBoardDevice.prototype, 'close').mockReturnValue(new Promise<void>(() => {}));
+    const { el, unmount } = mount();
+    const first = FakeWebSocket.last;
+    first.serverOpen();
+    await flush();
+    const reconnect = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Reconnect',
+    )!;
+    reconnect.click();
+    await flush();
+    expect(first.readyState).toBe(FakeWebSocket.OPEN);
+
+    // The page no longer offers Reconnect (there is no device): press the old button.
+    (reconnect as unknown as { $$click: (ev: Event) => void }).$$click(new Event('click'));
+    await flush();
+
+    expect(first.readyState).toBe(FakeWebSocket.CLOSED);
+    unmount();
+  });
+
   test('a connection that fails late does not close the one that replaced it', async () => {
     vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
     // The first device is slow to close, so its Reconnect has not yet opened
