@@ -575,6 +575,7 @@ describe('mountCommander connection handling', () => {
     ['that never answers', '', 20_000],
   ])('a board %s keeps its one connection and is told of', async (_, answer, afterMs) => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
     const { el, unmount } = mount();
     FakeWebSocket.last.serverOpen();
     await flush();
@@ -587,6 +588,8 @@ describe('mountCommander connection handling', () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(FakeWebSocket.last.readyState).toBe(FakeWebSocket.OPEN);
     unmount();
+    // Let the device finish closing while the console is still silenced.
+    await vi.advanceTimersByTimeAsync(5000);
   });
 
   test('shows only that it is connecting until the board has answered and been set up', async () => {
@@ -605,6 +608,8 @@ describe('mountCommander connection handling', () => {
     expect(el.textContent).not.toMatch(/Connecting to the board/);
     expect(el.textContent).toMatch(/Shuttle:/);
     unmount();
+    // Let the device finish closing while the console is still silenced.
+    await vi.advanceTimersByTimeAsync(5000);
   });
 
   test('a board that names its SDK is not warned about', async () => {
@@ -616,5 +621,7 @@ describe('mountCommander connection handling', () => {
     expect(el.textContent).toMatch(/2\.0\.4/);
     expect(el.textContent).not.toMatch(/did not say which/);
     unmount();
+    // Let the device finish closing while the console is still silenced.
+    await vi.advanceTimersByTimeAsync(5000);
   });
 });

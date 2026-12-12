@@ -87,10 +87,17 @@ async function within<T>(ms: number, what: string, step: Promise<T> | undefined)
  */
 const ANSWER_WAIT_MS = 1000;
 
-/** What each try sends before the question, gentlest first. */
+/**
+ * What each try sends before the question, gentlest first. Ctrl-B comes first
+ * because the commonest state of a board that somebody else is using is the raw
+ * REPL, which that viewer's page leaves it in: Ctrl-B leaves it, and at the
+ * friendly prompt it only prints the banner again. A board in the raw REPL does
+ * not answer a question until it is told to run it (Ctrl-D, which at the
+ * friendly prompt is the reset).
+ */
 const TRIES = [
-  '', // the board may be at the prompt
-  '\x02', // Ctrl-B: leaves a raw REPL somebody's broken connection left behind
+  '\x02', // Ctrl-B: leaves a raw REPL
+  '\x02', // once more, for a link that lost the first
   '\x03\x03', // Ctrl-C twice: ends a program that is running
 ];
 
@@ -99,6 +106,10 @@ const TRIES = [
  * up: it is asked once a second for this long, and is not interrupted.
  */
 const BOOT_WAIT_MS = 6000;
+
+/** The line the board prints when it enters the raw REPL, with what may precede it on the line. */
+// eslint-disable-next-line no-control-regex
+const RAW_BANNER = /^[\x04>]*raw REPL; CTRL-B to exit\r?$/;
 
 const QUESTION = 'print(f"tt.sdk_version={tt.version}")\r\n';
 
@@ -156,7 +167,10 @@ export class TTBoardDevice extends EventTarget {
     if (log) {
       this.addLogEntry({ text: command, sent: true });
     }
-    await this.writer?.write(`${command}\x04`);
+    // Ctrl-A first, in the same write: Ctrl-D runs the command in the raw REPL but
+    // is a soft reset at the friendly prompt, and another viewer (or the Pi's
+    // daemon) may have left the board there since this viewer last looked.
+    await this.writer?.write(`\x01${command}\x04`);
   }
 
   async syncState() {
@@ -313,8 +327,7 @@ export class TTBoardDevice extends EventTarget {
   async detachTerminal() {
     this.terminalListener = null;
     await this.writer?.write('\x03\x03'); // Send Ctrl+C twice to stop any running program.
-    await this.writer?.write('\x01'); // Send Ctrl+A to enter RAW REPL mode.
-    await this.syncState();
+    await this.syncState(); // enters the raw REPL, as every command does
     this.terminalDetachedResolve?.();
   }
 
@@ -469,8 +482,8 @@ export class TTBoardDevice extends EventTarget {
       await this.writer.write('\x04');
     }
     if (this.closing) return;
-    await this.writer.write('\x01'); // Send Ctrl+A to enter RAW REPL mode.
-    await this.writer.write(ttControl + '\x04'); // Send the ttcontrol.py script and execute it.
+    // Ctrl+A enters RAW REPL mode; then the ttcontrol.py script, executed by Ctrl+D.
+    await this.writer.write('\x01' + ttControl + '\x04');
     await this.sendCommand('read_rom()');
     await this.syncState();
   }
@@ -482,8 +495,9 @@ export class TTBoardDevice extends EventTarget {
       /* eslint-disable no-control-regex */
       return (
         value
-          // Remove the OK responses:
-          .replace(/^(\x04+>OK)+\x04*/, '')
+          // Remove the OK responses (each command's Ctrl-A makes the board print the
+          // banner and a prompt before its OK):
+          .replace(/^(\x04*>OK)+\x04*/, '')
           // Remove ANSI escape codes:
           .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
       );
@@ -520,6 +534,9 @@ export class TTBoardDevice extends EventTarget {
             break outer;
           }
           if (value && !this.terminalListener) {
+            // Every command enters the raw REPL again, and the board says so each
+            // time: that line is not news, and would fill the log.
+            if (RAW_BANNER.test(value)) continue;
             const cleanValue = cleanupRawREPL(value);
             this.processInput(cleanValue);
             this.addLogEntry({ text: cleanValue, sent: false });

@@ -84,8 +84,11 @@ class SimBoard extends EventTarget implements SerialTransport {
           this.buffer = '';
           break;
         case '\x02':
-          if (this.mode === 'raw') this.mode = 'friendly';
-          this.buffer = '';
+          // Raw REPL: leaves it and drops its buffer. At the prompt: the cursor moves.
+          if (this.mode === 'raw') {
+            this.mode = 'friendly';
+            this.buffer = '';
+          }
           break;
         case '\x03':
           this.buffer = '';
@@ -131,7 +134,7 @@ class SimBoard extends EventTarget implements SerialTransport {
   }
   /** When the viewer went on to enter the raw REPL for its own script. */
   get wentOnAt() {
-    return this.writes.find((w) => w.text === '\x01')?.at;
+    return this.writes.find((w) => w.text.startsWith('\x01'))?.at;
   }
 }
 
@@ -171,7 +174,7 @@ describe('start(): a board that answers at the prompt', () => {
     expect(board.wentOnAt).toBe(0);
   });
 
-  test('asks the question again at 1 s, with Ctrl-B, when the first one was not answered', async () => {
+  test('asks again at 1 s, with Ctrl-B again, when the first try was not answered', async () => {
     const { board } = await connect('friendly', 1500);
     expect(board.writes.filter((w) => w.text.includes(QUESTION)).map((w) => w.at)).toEqual([
       0, 1000,
@@ -180,14 +183,14 @@ describe('start(): a board that answers at the prompt', () => {
 });
 
 describe('start(): a board that is not at the prompt', () => {
-  test('in a raw REPL left behind: Ctrl-B, then the question, and no reset', async () => {
+  test('in a raw REPL left behind: the first try (Ctrl-B and the question) gets the answer, with no reset', async () => {
     const { board, device } = await connect('raw', 300);
     expect(board.resets).toEqual([]);
     expect(board.loneCtrlD).toEqual([]);
     expect(board.ctrlC).toEqual([]);
-    expect(board.ctrlB.map((w) => w.at)).toEqual([1000]);
+    expect(board.ctrlB.map((w) => w.at)).toEqual([0]);
     expect(device.data.version).toBe('2.0.4');
-    expect(board.wentOnAt).toBe(1300);
+    expect(board.wentOnAt).toBe(300);
   });
 
   test('in a running program: Ctrl-C only after 2 s of silence, and no reset', async () => {
@@ -204,7 +207,6 @@ describe('start(): a board that is not at the prompt', () => {
     expect(board.resets).toEqual([]);
     expect(board.loneCtrlD).toEqual([]);
     expect(board.ctrlC).toEqual([]);
-    expect(board.ctrlB).toEqual([]);
     expect(board.junkRun).toBe(1);
     expect(device.data.version).toBe('2.0.4');
   });
@@ -217,8 +219,8 @@ describe('start(): a board that stays silent', () => {
       const { board } = await connect(mode, null);
       expect(board.loneCtrlD.map((w) => w.at)).toEqual([3000]);
       expect(board.resets.length).toBeLessThanOrEqual(1);
-      // The gentler tries came first: Ctrl-B at 1 s, Ctrl-C at 2 s.
-      expect(board.ctrlB[0].at).toBe(1000);
+      // The gentler tries came first: Ctrl-B at 0 and 1 s, Ctrl-C at 2 s.
+      expect(board.ctrlB.slice(0, 2).map((w) => w.at)).toEqual([0, 1000]);
       expect(board.ctrlC[0].at).toBe(2000);
     },
   );
@@ -239,7 +241,7 @@ describe('start(): a board that is booting', () => {
     await started;
     expect(board.resets).toEqual([]);
     expect(board.ctrlC).toEqual([]);
-    expect(board.ctrlB).toEqual([]);
+    expect(board.ctrlB.map((w) => w.at)).toEqual([0]);
     expect(device.data.version).toBe('2.0.4');
     // Asked again once a second from the boot line on; the ask at 4.5 s was the first it could answer.
     expect(board.writes.filter((w) => w.text.includes(QUESTION)).map((w) => w.at)).toEqual([

@@ -119,8 +119,11 @@ describe('LazyReplPanel', () => {
       dispose = mount(el, device);
       await settle();
       [...el.querySelectorAll('button')].find((b) => b.textContent === 'Try again')!.click();
-      await settle();
-      // Under test the address is no module that exists, so the failure names it.
+      // Under test the address is no module that exists, so the failure names it. How
+      // long the loader takes to fail depends on the machine: wait for it.
+      for (let i = 0; i < 200 && /Loading the REPL/.test(el.textContent ?? ''); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       expect(el.textContent).toMatch(/tt-commander-embed-ReplPanel\.js\?retry=1/);
     });
   });
