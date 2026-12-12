@@ -475,9 +475,14 @@ describe('mountCommander connection handling', () => {
     // The first device is slow to close, so its Reconnect has not yet opened
     // the next connection when Reconnect is pressed again.
     let deviceClosed!: () => void;
-    vi.spyOn(TTBoardDevice.prototype, 'close').mockReturnValue(
-      new Promise<void>((resolve) => (deviceClosed = resolve)),
-    );
+    const stalled = new Promise<void>((resolve) => (deviceClosed = resolve));
+    // As the real close() does in the end, it closes the device's carrier.
+    vi.spyOn(TTBoardDevice.prototype, 'close').mockImplementation(async function (
+      this: TTBoardDevice,
+    ) {
+      await stalled;
+      await this.transport.close();
+    });
     const { el, unmount } = mount();
     FakeWebSocket.last.serverOpen();
     await flush();
@@ -509,7 +514,23 @@ describe('mountCommander connection handling', () => {
     third.serverOpen();
     await flush();
     expect(el.textContent).toMatch(/Shuttle:/);
+
+    // Past the back-off: the failed connection left no competing retry behind.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    expect(FakeWebSocket.instances.map((s) => s.readyState)).toEqual([
+      FakeWebSocket.CLOSED,
+      FakeWebSocket.CLOSED,
+      FakeWebSocket.OPEN,
+    ]);
     unmount();
+    await flush();
+    // None stays open once the widget is gone.
+    expect(FakeWebSocket.instances.map((s) => s.readyState)).toEqual([
+      FakeWebSocket.CLOSED,
+      FakeWebSocket.CLOSED,
+      FakeWebSocket.CLOSED,
+    ]);
   });
 
   test.each([

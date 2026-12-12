@@ -134,8 +134,9 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     setConn({ phase: 'connecting', attempt });
     try {
       const carrier = await makeTransport(connection);
-      // The component may have been unmounted while the carrier was opening.
-      if (disposed) {
+      // The component may have been unmounted, or this connection replaced by a
+      // newer one, while the carrier was opening: nobody wants this carrier.
+      if (disposed || connection.released) {
         void carrier.close().catch(() => {});
         return;
       }
@@ -175,9 +176,11 @@ export function EmbedApp(props: { options: EmbedOptions }) {
       // assigning `connection.transport`, and everything after it can throw too. Close it
       // and claim its teardown, or the retry leaves a live socket behind and
       // its later 'close' schedules a second, competing retry (#7).
+      // A connection that was replaced meanwhile leaves the retry to its successor.
+      const replaced = connection.released;
       connection.released = true;
       void connection.transport?.close().catch(() => {});
-      scheduleReconnect((e as Error).message);
+      if (!replaced) scheduleReconnect((e as Error).message);
     }
   };
 
