@@ -70,8 +70,14 @@ Options:
   typography and colours. The widget scopes what it needs (border-box, the theme font) to its
   own root element, so give the mount point whatever width and spacing your layout wants.
 - The page must provide the Roboto font (the bundle does not fetch Google Fonts).
-- `tt-commander-embed.js.map` ships alongside the bundle; serve it next to the `.js` if you
-  want readable stack traces.
+- Each `.js` file ships with its `.js.map` (`tt-commander-embed.js.map` and
+  `tt-commander-embed-ReplPanel.js.map`); serve them next to the `.js` files if you want readable stack traces.
+- **The bundle is two JavaScript files.** The terminal of the REPL tab (xterm) is a second file,
+  `tt-commander-embed-ReplPanel.js`, that the entry fetches the first time a visitor opens that tab. Serve
+  every file of the release from one directory, as the tarball unpacks, and import the entry by its plain
+  address: the second file finds the entry next to it, and an entry imported with a query string (`?v=…`)
+  would be loaded a second time by it. A file that does not arrive shows a message with "Try again" in the
+  tab; the retry asks for the file under `?retry=N`.
 
 ### Multi-viewer
 
@@ -210,10 +216,10 @@ Branches: `main` mirrors upstream; `fpgas-online` is the default branch; PRs go 
 
 ## Releases
 
-Tag `embed-vX.Y.Z` on `fpgas-online` → GitHub Release with `tt-commander-embed-X.Y.Z.tar.gz` (+ `.sha256`),
+Tag `embed-vX.Y.Z` on `fpgas-online` → GitHub Release with `tt-commander-embed-X.Y.Z.tar.gz` (+ `.sha256`; the tarball holds the entry, the REPL chunk, their maps, the CSS and `VERSION`),
 consumed by `fpgas.online-infra`'s `ttsite` role. A manual `workflow_dispatch` run of the same
 workflow builds `0.0.0-dev.<sha>` and uploads it as the `tt-commander-embed-dev` artifact instead
-of publishing a release.
+of publishing a release. Only the publishing job of the workflow has `contents: write`.
 
 ### 0.6.0
 

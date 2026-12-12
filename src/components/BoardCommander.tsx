@@ -8,8 +8,8 @@ import { TTBoardDevice } from '~/ttcontrol/TTBoardDevice';
 import { BoardConfigPanel } from './BoardConfigPanel';
 import { DebugLogs } from './DebugLogs';
 import { InteractPanel } from './InteractPanel';
+import { LazyReplPanel } from './LazyReplPanel';
 import { PinoutPanel } from './PinoutPanel';
-import { ReplPanel } from './ReplPanel';
 
 export interface IBreakoutControlProps {
   device: TTBoardDevice;
@@ -137,7 +137,7 @@ export function BoardCommander(props: IBreakoutControlProps) {
           <PinoutPanel device={props.device} />
         </Show>
         <Show when={activeTab() === 'repl'}>
-          <ReplPanel device={props.device} />
+          <LazyReplPanel device={props.device} />
         </Show>
       </Paper>
 

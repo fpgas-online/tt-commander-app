@@ -56,6 +56,8 @@ const FIRMWARE_ANSWER_MS = 20_000;
 /** One carrier and the device on it; `released` once its teardown is ours or done. */
 interface Connection {
   released: boolean;
+  /** Set as soon as the carrier exists, so a failure closes this connection's own, never a newer one's. */
+  transport: SerialTransport | null;
 }
 
 /** The board's answer names a version this app can read (the bootstrap says `unknown` if it found none). */
@@ -79,7 +81,6 @@ export function EmbedApp(props: { options: EmbedOptions }) {
   let attempt = 0;
   let connectedAt: number | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
-  let transport: SerialTransport | null = null;
   let current: Connection | null = null;
   let disposed = false;
 
@@ -95,10 +96,10 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     retryTimer = setTimeout(() => void connect(), retryInMs);
   };
 
-  const makeTransport = async (): Promise<SerialTransport> => {
+  const makeTransport = async (connection: Connection): Promise<SerialTransport> => {
     const t = props.options.transport;
     const ws = new WebSocketTransport(t.url, { WebSocketImpl: t.WebSocketImpl });
-    transport = ws;
+    connection.transport = ws;
     ws.addEventListener('message', (ev) => {
       const detail = (ev as CustomEvent<Record<string, unknown>>).detail;
       if (detail.event === 'board') setBoardPresent(Boolean(detail.present));
@@ -124,7 +125,7 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     // A 'close' that the previous connection sends late finds its own flag set,
     // and leaves this connection alone.
     releaseCurrent();
-    const connection: Connection = { released: false };
+    const connection: Connection = { released: false, transport: null };
     current = connection;
     // Board presence and carrier notices are per-connection: the previous
     // socket's last word about them says nothing about the new one.
@@ -132,9 +133,10 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     setCarrierNotice(null);
     setConn({ phase: 'connecting', attempt });
     try {
-      const carrier = await makeTransport();
-      // The component may have been unmounted while the carrier was opening.
-      if (disposed) {
+      const carrier = await makeTransport(connection);
+      // The component may have been unmounted, or this connection replaced by a
+      // newer one, while the carrier was opening: nobody wants this carrier.
+      if (disposed || connection.released) {
         void carrier.close().catch(() => {});
         return;
       }
@@ -171,12 +173,14 @@ export function EmbedApp(props: { options: EmbedOptions }) {
       dev.start().catch((e: unknown) => console.warn('tt-commander: start failed', e));
     } catch (e) {
       // The carrier may already be open — makeTransport() only rejects after
-      // assigning `transport`, and everything after it can throw too. Close it
+      // assigning `connection.transport`, and everything after it can throw too. Close it
       // and claim its teardown, or the retry leaves a live socket behind and
       // its later 'close' schedules a second, competing retry (#7).
+      // A connection that was replaced meanwhile leaves the retry to its successor.
+      const replaced = connection.released;
       connection.released = true;
-      void transport?.close().catch(() => {});
-      scheduleReconnect((e as Error).message);
+      void connection.transport?.close().catch(() => {});
+      if (!replaced) scheduleReconnect((e as Error).message);
     }
   };
 
@@ -188,13 +192,16 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     attempt = 0;
     connectedAt = null;
     // This teardown is ours: don't let it schedule a back-off retry as well.
+    const previous = current;
     releaseCurrent();
     // Closing a board that has stalled takes some seconds: say so meanwhile.
     setConn({ phase: 'connecting', attempt });
     const dev = device();
     setDevice(null);
     void (async () => {
-      await (dev ? dev.close() : (transport?.close() ?? Promise.resolve())).catch(() => {});
+      await (dev ? dev.close() : (previous?.transport?.close() ?? Promise.resolve())).catch(
+        () => {},
+      );
       await connect();
     })();
   };
@@ -211,13 +218,14 @@ export function EmbedApp(props: { options: EmbedOptions }) {
   });
   onCleanup(() => {
     disposed = true;
+    const last = current;
     releaseCurrent();
     if (retryTimer) clearTimeout(retryTimer);
     const dev = device();
     if (dev) {
       void dev.close().catch(() => {});
     } else {
-      void transport?.close().catch(() => {});
+      void last?.transport?.close().catch(() => {});
     }
   });
 
