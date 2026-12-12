@@ -4,13 +4,33 @@ This fork lets the [Tiny Tapeout Commander](https://github.com/TinyTapeout/tt-co
 demo board that is plugged into a Raspberry Pi at [tinytapeout.fpgas.online](https://tinytapeout.fpgas.online),
 over a WebSocket bridge, instead of a board on your own USB port. Upstream behaviour (WebSerial) is unchanged.
 
+## Two bundles
+
+The site carries two Commanders. It gives a board's page the one that fits the SDK release the board's boot check read
+(`Page.commander` in [fpgas.online-site](https://github.com/fpgas-online/fpgas.online-site)); no board is configured for
+either.
+
+|                        | This one                                                 | The legacy one                                                                                                                             |
+| ---------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| For boards that run    | SDK 2 or newer, or did not say                           | an SDK older than 2: a Tiny Tapeout 3.5 chip works with nothing newer                                                                      |
+| Drives the chip        | through the board's SDK                                  | by the microcontroller's own pins, whatever the SDK                                                                                        |
+| Board kinds            | `asic` and `fpga`                                        | `asic`                                                                                                                                     |
+| Branch                 | `fpgas-online`, from upstream's `main`                   | `legacy-fpgas-online`, from upstream's `legacy`                                                                                            |
+| Release tag            | `embed-vX.Y.Z`                                           | `legacy-embed-vX.Y.Z`                                                                                                                      |
+| On the site            | `/static/tt-commander/X.Y.Z/`                            | `/static/tt-commander/legacy-X.Y.Z/`, with the same file names inside                                                                      |
+| Documented             | here                                                     | [README.legacy-fpgas-online.md](https://github.com/fpgas-online/tt-commander-app/blob/legacy-fpgas-online/README.legacy-fpgas-online.md) |
+
+Both versions are pinned, with their checksums, in
+[fpgas.online-infra](https://github.com/fpgas-online/fpgas.online-infra) (`tt_commander_embed_version`,
+`tt_commander_legacy_embed_version`).
+
 ## Embedding
 
 ```html
-<link rel="stylesheet" href="/static/tt-commander/0.2.0/tt-commander-embed.css" />
+<link rel="stylesheet" href="/static/tt-commander/X.Y.Z/tt-commander-embed.css" />
 <div id="tt-commander"></div>
 <script type="module">
-  import { mountCommander } from '/static/tt-commander/0.2.0/tt-commander-embed.js';
+  import { mountCommander } from '/static/tt-commander/X.Y.Z/tt-commander-embed.js';
   mountCommander(document.getElementById('tt-commander'), {
     transport: { kind: 'websocket', url: `wss://${location.host}/ws/board/tt06/serial` },
     board: { slug: 'tt06', kind: 'asic', shuttle: 'tt06' },
@@ -189,6 +209,21 @@ Tag `embed-vX.Y.Z` on `fpgas-online` → GitHub Release with `tt-commander-embed
 consumed by `fpgas.online-infra`'s `ttsite` role. A manual `workflow_dispatch` run of the same
 workflow builds `0.0.0-dev.<sha>` and uploads it as the `tt-commander-embed-dev` artifact instead
 of publishing a release.
+
+### 0.6.0
+
+- A board that answers without its Tiny Tapeout SDK, or does not answer, gets a notice that says so and what to do
+  (the last part of issue #7).
+- "Reconnect" acts at once, without the back-off.
+- One connection's close can no longer touch the next one, and each step of taking a connection down has a time limit.
+
+### 0.5.0
+
+- A badge on library designs whose synthesis differs: `Board picture may differ from the preview`.
+
+### 0.4.0
+
+- A badge on library designs with PDK latches: `PDK latch cells: may not behave as on silicon`.
 
 ### 0.3.0
 
