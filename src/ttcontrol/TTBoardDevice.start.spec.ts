@@ -13,8 +13,12 @@ import ttControl from './ttcontrol.py?raw';
  *  raw         in the raw REPL, left there by somebody's broken connection
  *  running     in the middle of a program that does not read its input
  *  half-typed  at the prompt with a half-typed line that Enter would run
+ *  block       on an empty `...` line inside `while True:`: Ctrl-A, Ctrl-B and an empty
+ *              line all RUN the block (as MicroPython 1.24 does)
+ *  locked      the block is running, prints the version for ever and reads no input;
+ *              Ctrl-C reaches it only while its small input buffer is not yet full
  */
-type ReplState = 'friendly' | 'raw' | 'running' | 'half-typed';
+type ReplState = 'friendly' | 'raw' | 'running' | 'half-typed' | 'block' | 'locked';
 
 const QUESTION = 'tt.sdk_version={tt.version}';
 
@@ -30,6 +34,10 @@ class SimBoard extends EventTarget implements SerialTransport {
   readonly writes: { at: number; text: string }[] = [];
   resets: number[] = [];
   junkRun = 0;
+  /** Bytes the board received while locked. */
+  lockedBytes = 0;
+  /** A board whose raw REPL never says so (the banner is never printed). */
+  refuseRaw = false;
   private mode: ReplState;
   private buffer = '';
   private controller!: ReadableStreamDefaultController<Uint8Array>;
@@ -50,6 +58,7 @@ class SimBoard extends EventTarget implements SerialTransport {
     super();
     this.mode = mode;
     if (mode === 'half-typed') this.buffer = 'machine.res';
+    if (mode === 'locked') this.lock();
   }
 
   /** Milliseconds since the board was made. */
@@ -58,11 +67,25 @@ class SimBoard extends EventTarget implements SerialTransport {
   }
 
   say(text: string, afterMs = 0) {
-    setTimeout(() => this.controller.enqueue(new TextEncoder().encode(text)), afterMs);
+    setTimeout(() => {
+      // The viewer may have cancelled its reader (closed) by then.
+      try {
+        this.controller.enqueue(new TextEncoder().encode(text));
+      } catch {
+        /* closed */
+      }
+    }, afterMs);
   }
 
   private answer() {
     if (this.answerAfterMs !== null) this.say('tt.sdk_version=2.0.4\r\n', this.answerAfterMs);
+  }
+
+  private lock() {
+    this.mode = 'locked';
+    setInterval(() => {
+      if (this.state === 'open') this.say('tt.sdk_version=2.0.4\r\n');
+    }, 100);
   }
 
   private runLine() {
@@ -78,10 +101,30 @@ class SimBoard extends EventTarget implements SerialTransport {
         if (c === '\x03') this.mode = 'friendly';
         continue;
       }
+      if (this.mode === 'locked') {
+        this.lockedBytes += 1;
+        if (c === '\x03' && this.lockedBytes <= 64) {
+          this.mode = 'friendly';
+          this.buffer = '';
+        }
+        continue;
+      }
+      if (this.mode === 'block') {
+        // An empty `...` line: Ctrl-A, Ctrl-B and Enter all run the block.
+        if (c === '\x03') {
+          this.mode = 'friendly';
+          this.buffer = '';
+        } else if (c === '\x01' || c === '\x02' || ((c === '\n' || c === '\r') && !this.buffer)) {
+          this.lock();
+        } else if (c === '\n' || c === '\r') this.buffer = '';
+        else this.buffer += c;
+        continue;
+      }
       switch (c) {
         case '\x01':
           this.mode = 'raw';
           this.buffer = '';
+          if (!this.refuseRaw) this.say('raw REPL; CTRL-B to exit\r\n>');
           break;
         case '\x02':
           // Raw REPL: leaves it and drops its buffer. At the prompt: the cursor moves.
@@ -133,13 +176,23 @@ class SimBoard extends EventTarget implements SerialTransport {
     return this.writes.filter((w) => w.text.includes('\x02'));
   }
   /** When the viewer went on to enter the raw REPL for its own script. */
+  /** The ttcontrol.py script write: the only long write that ends in Ctrl-D. */
+  get scripts() {
+    return this.writes.filter((w) => w.text.endsWith('\x04') && w.text.length > 100);
+  }
   get wentOnAt() {
     return this.writes.find((w) => w.text.startsWith('\x01'))?.at;
   }
 }
 
-async function connect(mode: ReplState, answerAfterMs: number | null, runForMs = 8000) {
+async function connect(
+  mode: ReplState,
+  answerAfterMs: number | null,
+  runForMs = 8000,
+  refuseRaw = false,
+) {
   const board = new SimBoard(mode, answerAfterMs);
+  board.refuseRaw = refuseRaw;
   const device = new TTBoardDevice(board);
   const started = device.start();
   await vi.advanceTimersByTimeAsync(0);
@@ -259,6 +312,137 @@ describe('start(): a board that is booting', () => {
     await vi.advanceTimersByTimeAsync(10000);
     await started;
     expect(board.loneCtrlD.map((w) => w.at)).toEqual([6500]);
+  });
+});
+
+describe('start(): the script is sent only to a board that said it is in the raw REPL', () => {
+  test('on an empty `...` line the question runs the block: the script is not sent into it', async () => {
+    const { board, device } = await connect('block', 0);
+    // Ctrl-B on the empty line ran the block, and the board printed the version for ever.
+    expect(device.data.version).toBe('2.0.4');
+    expect(board.lockedBytes).toBeLessThan(64);
+    // The script went only after Ctrl-C had freed the board and it had entered the raw REPL.
+    expect(board.scripts).toHaveLength(1);
+    expect(board.scripts[0].at).toBeGreaterThanOrEqual(1000);
+    expect(board.resets).toEqual([]);
+  });
+
+  test('a board that is already locked is freed with Ctrl-C before the script', async () => {
+    const { board } = await connect('locked', 0);
+    expect(board.lockedBytes).toBeLessThan(64);
+    expect(board.scripts).toHaveLength(1);
+  });
+
+  test.each<ReplState>(['friendly', 'raw'])(
+    'a board in state %s gets Ctrl-A alone and the script after its banner',
+    async (mode) => {
+      const { board } = await connect(mode, 300);
+      const ctrlA = board.writes.find((w) => w.text === '\x01');
+      expect(ctrlA).toBeDefined();
+      expect(board.scripts).toHaveLength(1);
+      expect(board.scripts[0].at).toBeGreaterThanOrEqual(ctrlA!.at);
+    },
+  );
+
+  test('a board that never says it is in the raw REPL gets no script: one reset, one more try, then it is unreachable', async () => {
+    const { board, device } = await connect('friendly', 0, 20000, true);
+    expect(board.scripts).toEqual([]);
+    expect(board.loneCtrlD).toHaveLength(1);
+    expect(device.data.unreachable).toBe(true);
+  });
+
+  test('a board that takes the raw REPL only after the reset gets the script after the reset', async () => {
+    const board = new SimBoard('friendly', 0);
+    board.refuseRaw = true;
+    // The reset brings it back right.
+    const reset = board.say.bind(board);
+    board.say = (text, afterMs) => {
+      if (text.startsWith('MPY: soft reboot')) board.refuseRaw = false;
+      reset(text, afterMs);
+    };
+    const device = new TTBoardDevice(board);
+    const started = device.start();
+    await vi.advanceTimersByTimeAsync(20000);
+    await started;
+    expect(board.loneCtrlD).toHaveLength(1);
+    expect(board.scripts).toHaveLength(1);
+    expect(board.scripts[0].at).toBeGreaterThan(board.loneCtrlD[0].at);
+    expect(device.data.unreachable).toBe(false);
+  });
+
+  test('closing while it waits for the banner sends neither the script nor the reset', async () => {
+    const board = new SimBoard('friendly', 0);
+    board.refuseRaw = true;
+    const device = new TTBoardDevice(board);
+    const started = device.start();
+    await vi.advanceTimersByTimeAsync(500);
+    await device.close();
+    await vi.advanceTimersByTimeAsync(20000);
+    await started;
+    expect(board.scripts).toEqual([]);
+    expect(board.loneCtrlD).toEqual([]);
+    // Only the leaving viewer's own Ctrl-C Ctrl-C Ctrl-B, at the moment it left.
+    expect(board.ctrlC.map((w) => [w.at, w.text])).toEqual([[500, '\x03\x03\x02']]);
+  });
+});
+
+describe('start(): close()', () => {
+  test('during the questions: wakes the wait at once, and sends no script and no reset', async () => {
+    const board = new SimBoard('friendly', null);
+    const device = new TTBoardDevice(board);
+    let done = false;
+    const started = device.start().then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(done).toBe(false);
+    await device.close();
+    // Settled by the close, not by the 1 s the wait had left.
+    await vi.advanceTimersByTimeAsync(0);
+    await started;
+    expect(done).toBe(true);
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(board.scripts).toEqual([]);
+    expect(board.loneCtrlD).toEqual([]);
+    expect(board.writes.filter((w) => w.text.includes(QUESTION))).toHaveLength(1);
+  });
+
+  test('during the boot wait: stops asking', async () => {
+    const board = new SimBoard('friendly', null);
+    board.say('BOOT: Tiny Tapeout SDK\r\n', 100);
+    const device = new TTBoardDevice(board);
+    const started = device.start();
+    await vi.advanceTimersByTimeAsync(2500);
+    await device.close();
+    const asked = board.writes.filter((w) => w.text.includes(QUESTION)).length;
+    await vi.advanceTimersByTimeAsync(20000);
+    await started;
+    expect(board.writes.filter((w) => w.text.includes(QUESTION))).toHaveLength(asked);
+    expect(board.loneCtrlD).toEqual([]);
+    expect(board.scripts).toEqual([]);
+  });
+
+  test('before the banner came: the script is not sent by the late banner', async () => {
+    const board = new SimBoard('friendly', 0);
+    const device = new TTBoardDevice(board);
+    const started = device.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await device.close();
+    await vi.advanceTimersByTimeAsync(10000);
+    await started;
+    expect(board.scripts).toEqual([]);
+  });
+});
+
+describe('start(): a board that was sent Ctrl-C is not left to boot', () => {
+  test('a boot line after Ctrl-C does not start the 6 s wait: the reset follows the tries', async () => {
+    const board = new SimBoard('friendly', null);
+    // Its boot line comes after Ctrl-C was sent at 2 s.
+    board.say('BOOT: Tiny Tapeout SDK\r\n', 2500);
+    const device = new TTBoardDevice(board);
+    const started = device.start();
+    await vi.advanceTimersByTimeAsync(12000);
+    await started;
+    expect(board.ctrlC[0].at).toBe(2000);
+    expect(board.loneCtrlD.map((w) => w.at)).toEqual([2500]);
   });
 });
 

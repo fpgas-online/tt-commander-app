@@ -107,6 +107,11 @@ describe('mountCommander', () => {
     FakeWebSocket.last.serverBinary(
       Uint8Array.from('tt.sdk_version=2.0.4\r\n', (c) => c.charCodeAt(0)),
     );
+    await vi.advanceTimersByTimeAsync(10);
+    // And, asked to enter the raw REPL, says so.
+    FakeWebSocket.last.serverBinary(
+      Uint8Array.from('raw REPL; CTRL-B to exit\r\n>', (c) => c.charCodeAt(0)),
+    );
     await vi.advanceTimersByTimeAsync(50);
     // The Commander is up: its shuttle line replaced the "connecting" banner.
     expect(el.textContent).toMatch(/Shuttle:/);
@@ -417,6 +422,57 @@ describe('mountCommander connection handling', () => {
     FakeWebSocket.last.serverBinary(Uint8Array.from(text, (c) => c.charCodeAt(0)));
   }
 
+  test('a start() of a replaced connection that finishes late does not make the new one ready', async () => {
+    const finish: (() => void)[] = [];
+    vi.spyOn(TTBoardDevice.prototype, 'start').mockImplementation(
+      () => new Promise<void>((resolve) => finish.push(resolve)),
+    );
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    FakeWebSocket.last.serverClose(1011, 'board disconnected');
+    await vi.advanceTimersByTimeAsync(1100);
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    expect(finish).toHaveLength(2);
+
+    finish[0]();
+    await flush();
+    expect(el.textContent).toMatch(/Connecting to the board/);
+    expect(el.textContent).not.toMatch(/Shuttle:/);
+
+    finish[1]();
+    await flush();
+    expect(el.textContent).toMatch(/Shuttle:/);
+    unmount();
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+
+  test('a reconnect clears ready: the new connection shows connecting until its own start() is done', async () => {
+    const finish: (() => void)[] = [];
+    vi.spyOn(TTBoardDevice.prototype, 'start').mockImplementation(
+      () => new Promise<void>((resolve) => finish.push(resolve)),
+    );
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    finish[0]();
+    await flush();
+    expect(el.textContent).toMatch(/Shuttle:/);
+
+    FakeWebSocket.last.serverClose(1011, 'board disconnected');
+    await vi.advanceTimersByTimeAsync(1100);
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    expect(finish).toHaveLength(2);
+    expect(el.textContent).toMatch(/Connecting to the board/);
+    expect(el.textContent).not.toMatch(/Shuttle:/);
+    unmount();
+    await vi.advanceTimersByTimeAsync(5000);
+  });
+
   test('a close that the previous device reports late leaves the new connection alone', async () => {
     const start = vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
     const { el, unmount } = mount();
@@ -505,6 +561,37 @@ describe('mountCommander connection handling', () => {
 
     expect(first.readyState).toBe(FakeWebSocket.CLOSED);
     unmount();
+  });
+
+  test('a connection replaced just as its carrier opens is not started', async () => {
+    const start = vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    const reconnect = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Reconnect',
+    )!;
+    const press = () =>
+      (reconnect as unknown as { $$click: (ev: Event) => void }).$$click(new Event('click'));
+    reconnect.click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const second = FakeWebSocket.last;
+    // The second carrier opens, and before the page hears of it Reconnect is pressed
+    // again: the second connection is replaced while its carrier is already open.
+    second.serverOpen();
+    press();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    FakeWebSocket.last.serverOpen();
+    await vi.advanceTimersByTimeAsync(100);
+
+    // The first and the third connection were started; the replaced second one was not.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(start).toHaveBeenCalledTimes(2);
+    unmount();
+    await vi.advanceTimersByTimeAsync(5000);
   });
 
   test('a connection that fails late does not close the one that replaced it', async () => {
@@ -603,6 +690,7 @@ describe('mountCommander connection handling', () => {
     expect(el.querySelectorAll('button')).toHaveLength(0);
 
     boardSays('tt.sdk_version=release_v2.0.4\r\n');
+    boardSays('raw REPL; CTRL-B to exit\r\n>');
     await vi.advanceTimersByTimeAsync(50);
 
     expect(el.textContent).not.toMatch(/Connecting to the board/);
@@ -617,6 +705,7 @@ describe('mountCommander connection handling', () => {
     FakeWebSocket.last.serverOpen();
     await flush();
     boardSays('tt.sdk_version=release_v2.0.4\r\n');
+    boardSays('raw REPL; CTRL-B to exit\r\n>');
     await vi.advanceTimersByTimeAsync(60_000);
     expect(el.textContent).toMatch(/2\.0\.4/);
     expect(el.textContent).not.toMatch(/did not say which/);
