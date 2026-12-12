@@ -103,7 +103,11 @@ describe('mountCommander', () => {
 
     expect(FakeWebSocket.instances).toHaveLength(1);
     FakeWebSocket.last.serverOpen();
-    await flush();
+    // The board answers; the Commander is not shown before it has.
+    FakeWebSocket.last.serverBinary(
+      Uint8Array.from('tt.sdk_version=2.0.4\r\n', (c) => c.charCodeAt(0)),
+    );
+    await vi.advanceTimersByTimeAsync(50);
     // The Commander is up: its shuttle line replaced the "connecting" banner.
     expect(el.textContent).toMatch(/Shuttle:/);
     expect(el.textContent).not.toMatch(/connecting/i);
@@ -582,6 +586,24 @@ describe('mountCommander connection handling', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(FakeWebSocket.instances).toHaveLength(1);
     expect(FakeWebSocket.last.readyState).toBe(FakeWebSocket.OPEN);
+    unmount();
+  });
+
+  test('shows only that it is connecting until the board has answered and been set up', async () => {
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(el.textContent).toMatch(/Connecting to the board/);
+    // Nothing that would act on a board that is not known yet.
+    expect(el.textContent).not.toMatch(/Shuttle:|Config|Interact|Pinout|REPL|Reconnect/);
+    expect(el.querySelectorAll('button')).toHaveLength(0);
+
+    boardSays('tt.sdk_version=release_v2.0.4\r\n');
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(el.textContent).not.toMatch(/Connecting to the board/);
+    expect(el.textContent).toMatch(/Shuttle:/);
     unmount();
   });
 
