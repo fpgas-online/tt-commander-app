@@ -17,6 +17,8 @@ export interface IBreakoutControlProps {
   embedded?: boolean;
   /** Show maintenance-only controls (e.g. Reset to Bootloader) in embedded mode. */
   admin?: boolean;
+  /** What "Reconnect" does in embedded mode; without it the device is closed. */
+  onReconnect?: () => void;
 }
 
 type ITabName = 'config' | 'interact' | 'pinout' | 'repl';
@@ -30,7 +32,11 @@ export function BoardCommander(props: IBreakoutControlProps) {
   const [activeTab, setActiveTab] = createSignal<ITabName>('config');
 
   const disconnect = () => {
-    props.device.close();
+    if (props.onReconnect) {
+      props.onReconnect();
+    } else {
+      props.device.close();
+    }
   };
 
   const shuttleId = () => props.device.data.shuttle;

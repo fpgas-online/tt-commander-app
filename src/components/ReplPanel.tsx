@@ -35,6 +35,7 @@ export function ReplPanel(props: IReplPanelProps) {
 
     onCleanup(() => {
       device.detachTerminal();
+      terminal.dispose();
     });
   });
 
