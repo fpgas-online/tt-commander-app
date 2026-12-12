@@ -134,10 +134,12 @@ export class TTBoardDevice extends EventTarget {
   private waiters = new Set<() => void>();
   private closing = false;
   /**
-   * The next `tt.ui_in` line answers this viewer's own question, and no input was
-   * pressed since: only then does the panel take it over, so that no press is undone.
+   * The state reads this viewer asked for and has not had an answer to, oldest first.
+   * An answer takes the oldest; the panel takes it over only if it is the answer to the
+   * newest read and that read was asked after the last press (true), so that no press is
+   * undone and no answer to an older question is taken for the newest.
    */
-  private uiInAsked = false;
+  private stateReads: boolean[] = [];
   /** How many raw-REPL banners the board has printed: the proof that it is in the raw REPL. */
   private banners = 0;
 
@@ -183,7 +185,7 @@ export class TTBoardDevice extends EventTarget {
   }
 
   async syncState() {
-    this.uiInAsked = true;
+    this.stateReads.push(true);
     await this.sendCommand('dump_state()');
   }
 
@@ -305,7 +307,8 @@ export class TTBoardDevice extends EventTarget {
   }
 
   async writeUIIn(value: number) {
-    this.uiInAsked = false;
+    // Every read asked so far answers with the board as it was before this press.
+    this.stateReads = this.stateReads.map(() => false);
     await this.sendCommand(`write_ui_in(0b${value.toString(2).padStart(8, '0')})`);
   }
 
@@ -367,12 +370,13 @@ export class TTBoardDevice extends EventTarget {
       // Comes after tt.mode. In manual mode these are the board's switches, which
       // are not what this panel drives.
       case 'tt.ui_in':
-        if (this.uiInAsked && deviceState.uiInEnabled && /^\d+\r?$/.test(value ?? '')) {
+        // Only the answer to the newest read counts, and only if no press came after it was asked.
+        const fresh = this.stateReads.shift() === true && this.stateReads.length === 0;
+        if (fresh && deviceState.uiInEnabled && /^\d+\r?$/.test(value ?? '')) {
           const bits = parseInt(value, 10);
           updateDeviceState({
             uiIn: ['0', '1', '2', '3', '4', '5', '6', '7'].filter((_, i) => bits & (1 << i)),
           });
-          this.uiInAsked = false;
         }
         break;
 

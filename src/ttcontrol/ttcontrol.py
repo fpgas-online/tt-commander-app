@@ -89,11 +89,12 @@ def dump_state():
         "tt.design": design,
         "tt.subtile": subtile,
         "tt.clk_freq": hz,
-        "tt.mode": tt.mode_str,
     }
     for io in [tt.ui_in, tt.uo_out, tt.uio_in]:
         vals[f"tt.{io.port.name}"] = int(io.value)
 
+    # A MicroPython dict keeps no order, and the viewer needs tt.mode before tt.ui_in.
+    report("tt.mode", tt.mode_str)
     report(vals)
 
 

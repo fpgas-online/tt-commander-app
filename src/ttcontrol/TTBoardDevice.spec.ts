@@ -16,6 +16,7 @@ import { updateShuttle } from '~/model/shuttle';
 import fixture from '~/model/testing/fpga-library.json';
 import type { SerialTransport, TransportState } from '~/transport/SerialTransport';
 import { TTBoardDevice } from './TTBoardDevice';
+import ttControl from './ttcontrol.py?raw';
 
 /**
  * A carrier whose `readable` becomes null after its stream errors — what the
@@ -543,6 +544,48 @@ describe('the inputs the board already has', () => {
     await device.writeUIIn(8);
     report(device, 'ASIC_RP_CONTROL', '1');
     expect(deviceState.uiIn).toEqual(['3']);
+  });
+
+  test('are taken from the last answer when the state was asked for twice before the first came', async () => {
+    const device = new TTBoardDevice(new CapturingTransport([]));
+    await device.syncState();
+    updateDeviceState({ uiIn: ['3'] });
+    await device.writeUIIn(8);
+    await device.syncState();
+    // The answer to the first question, from before the press: not taken.
+    report(device, 'ASIC_RP_CONTROL', '1');
+    expect(deviceState.uiIn).toEqual(['3']);
+    // The answer to the second: the board's state after the press.
+    report(device, 'ASIC_RP_CONTROL', '9');
+    expect(deviceState.uiIn).toEqual(['0', '3']);
+    await device.syncState();
+    await device.syncState();
+    report(device, 'ASIC_RP_CONTROL', '1');
+    expect(deviceState.uiIn).toEqual(['0', '3']);
+    report(device, 'ASIC_RP_CONTROL', '5');
+    expect(deviceState.uiIn).toEqual(['0', '2']);
+  });
+
+  test('a press does not stop the answer to a question asked after it', async () => {
+    const device = new TTBoardDevice(new CapturingTransport([]));
+    await device.syncState();
+    await device.writeUIIn(8);
+    await device.syncState();
+    report(device, 'ASIC_RP_CONTROL', '1');
+    report(device, 'ASIC_RP_CONTROL', '8');
+    expect(deviceState.uiIn).toEqual(['3']);
+  });
+
+  test('dump_state() prints tt.mode before tt.ui_in, whatever order the board keeps a dict in', () => {
+    // MicroPython dicts keep no order, so the order cannot come from one dict.
+    const body = ttControl.slice(ttControl.indexOf('def dump_state():'));
+    const end = body.indexOf('\ndef ', 1);
+    const dump = end < 0 ? body : body.slice(0, end);
+    const mode = dump.indexOf('report("tt.mode"');
+    const rest = dump.indexOf('report(vals)');
+    expect(mode).toBeGreaterThan(-1);
+    expect(rest).toBeGreaterThan(mode);
+    expect(dump).not.toMatch(/"tt\.mode":/);
   });
 
   test('are not taken from the switches, from a mangled line, or unasked', async () => {
