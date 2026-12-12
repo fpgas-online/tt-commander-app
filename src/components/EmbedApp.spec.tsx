@@ -470,6 +470,48 @@ describe('mountCommander connection handling', () => {
     unmount();
   });
 
+  test('a connection that fails late does not close the one that replaced it', async () => {
+    vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
+    // The first device is slow to close, so its Reconnect has not yet opened
+    // the next connection when Reconnect is pressed again.
+    let deviceClosed!: () => void;
+    vi.spyOn(TTBoardDevice.prototype, 'close').mockReturnValue(
+      new Promise<void>((resolve) => (deviceClosed = resolve)),
+    );
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    const reconnect = [...el.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Reconnect',
+    )!;
+    const press = () =>
+      (reconnect as unknown as { $$click: (ev: Event) => void }).$$click(new Event('click'));
+
+    reconnect.click();
+    await flush();
+    // The page no longer offers Reconnect, so press the button that was there: a
+    // second press, before the first connection was taken down.
+    press();
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const second = FakeWebSocket.last;
+    deviceClosed();
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    const third = FakeWebSocket.last;
+    const thirdClosed = vi.spyOn(third, 'close');
+
+    // The second connection fails now, after the third has replaced it.
+    second.serverClose(1006, 'gone');
+    await flush();
+
+    expect(thirdClosed).not.toHaveBeenCalled();
+    third.serverOpen();
+    await flush();
+    expect(el.textContent).toMatch(/Shuttle:/);
+    unmount();
+  });
+
   test.each([
     ['that has no SDK', 'tt.sdk_version=unknown\r\n', 100],
     ['that never answers', '', 20_000],
