@@ -23,11 +23,13 @@ vi.hoisted(() => {
 
 /**
  * Expected noise, not a signal: the widget logs a warning whenever a carrier
- * dies mid-bootstrap, and several tests kill one deliberately. Silencing it
+ * dies mid-bootstrap, and a debug line for each teardown step the carrier no
+ * longer takes; several tests kill one deliberately. Silencing it
  * keeps a green run's output empty, so real output stands out.
  */
 beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'debug').mockImplementation(() => {});
 });
 
 /** Let queued promise jobs run while fake timers are installed. */
@@ -370,5 +372,131 @@ describe('mountCommander design list on mount', () => {
 
     handle.unmount();
     el.remove();
+  });
+});
+
+describe('mountCommander connection handling', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    FakeWebSocket.reset();
+    // Pin the jitter so a retry lands on exactly the nominal delay.
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  });
+
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function mount() {
+    const el = document.createElement('div');
+    document.body.appendChild(el);
+    const handle = mountCommander(el, {
+      transport: {
+        kind: 'websocket',
+        url: 'ws://127.0.0.1:8765/serial',
+        WebSocketImpl: FakeWebSocket.asImpl(),
+      },
+      board: { slug: 'tt06', kind: 'asic', shuttle: 'tt06' },
+    });
+    return {
+      el,
+      unmount() {
+        handle.unmount();
+        el.remove();
+      },
+    };
+  }
+
+  function boardSays(text: string) {
+    FakeWebSocket.last.serverBinary(Uint8Array.from(text, (c) => c.charCodeAt(0)));
+  }
+
+  test('a close that the previous device reports late leaves the new connection alone', async () => {
+    const start = vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    const first = start.mock.instances[0] as unknown as TTBoardDevice;
+    FakeWebSocket.last.serverClose(1011, 'board disconnected');
+    await vi.advanceTimersByTimeAsync(1000);
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    first.dispatchEvent(new Event('close'));
+    await flush();
+
+    expect(el.textContent).not.toMatch(/Disconnected/);
+    expect(el.textContent).toMatch(/Shuttle:/);
+    unmount();
+  });
+
+  test('Reconnect opens a new connection at once, without the back-off', async () => {
+    vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
+    vi.spyOn(TTBoardDevice.prototype, 'close').mockResolvedValue(undefined);
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+
+    const button = [...el.querySelectorAll('button')].find((b) => b.textContent === 'Reconnect');
+    button!.click();
+    await flush();
+
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(el.textContent).not.toMatch(/Retrying in/);
+    unmount();
+  });
+
+  test('Reconnect says so while the old connection is still closing', async () => {
+    vi.spyOn(TTBoardDevice.prototype, 'start').mockResolvedValue(undefined);
+    let closed!: () => void;
+    vi.spyOn(TTBoardDevice.prototype, 'close').mockReturnValue(
+      new Promise<void>((resolve) => (closed = resolve)),
+    );
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+
+    [...el.querySelectorAll('button')].find((b) => b.textContent === 'Reconnect')!.click();
+    await flush();
+
+    expect(el.textContent).toMatch(/Connecting/);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    closed();
+    await flush();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    unmount();
+  });
+
+  test.each([
+    ['that has no SDK', 'tt.sdk_version=unknown\r\n', 100],
+    ['that never answers', '', 20_000],
+  ])('a board %s keeps its one connection and is told of', async (_, answer, afterMs) => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    if (answer) boardSays(answer);
+    await vi.advanceTimersByTimeAsync(afterMs);
+
+    expect(el.textContent).toMatch(/did not say which Tiny Tapeout SDK it runs/);
+    expect(el.textContent).not.toMatch(/older than the/);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(FakeWebSocket.last.readyState).toBe(FakeWebSocket.OPEN);
+    unmount();
+  });
+
+  test('a board that names its SDK is not warned about', async () => {
+    const { el, unmount } = mount();
+    FakeWebSocket.last.serverOpen();
+    await flush();
+    boardSays('tt.sdk_version=release_v2.0.4\r\n');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(el.textContent).toMatch(/2\.0\.4/);
+    expect(el.textContent).not.toMatch(/did not say which/);
+    unmount();
   });
 });

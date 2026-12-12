@@ -9,7 +9,7 @@ import { Footer } from '~/components/Footer';
 import { Header } from '~/components/Header';
 import { backoffDelay } from '~/model/backoff';
 import { setBoardInfo, type BoardInfo } from '~/model/board';
-import { compareVersions, minimumFirmwareVersion } from '~/model/firmware';
+import { compareVersions, minimumFirmwareVersion, parseFirmwareVersion } from '~/model/firmware';
 import { loadFpgaDesigns, setCsrfToken } from '~/model/fpgaDesigns';
 import type { SerialTransport } from '~/transport/SerialTransport';
 import { WebSocketTransport } from '~/transport/WebSocketTransport';
@@ -38,8 +38,7 @@ export interface EmbedOptions {
 type ConnState =
   | { phase: 'connecting'; attempt: number }
   | { phase: 'connected' }
-  | { phase: 'waiting'; attempt: number; retryInMs: number; reason: string }
-  | { phase: 'idle' };
+  | { phase: 'waiting'; attempt: number; retryInMs: number; reason: string };
 
 /**
  * A connection has to survive this long before we treat it as healthy and let
@@ -48,18 +47,40 @@ type ConnState =
  */
 const STABLE_CONNECTION_MS = 10_000;
 
+/**
+ * How long a connected board gets to name its firmware: start() waits up to
+ * 6 s for a board that is booting, then soft-resets one that has not answered.
+ */
+const FIRMWARE_ANSWER_MS = 20_000;
+
+/** One carrier and the device on it; `released` once its teardown is ours or done. */
+interface Connection {
+  released: boolean;
+}
+
+/** The board's answer names a version this app can read (the bootstrap says `unknown` if it found none). */
+function isFirmwareVersion(version: string) {
+  try {
+    parseFirmwareVersion(version);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function EmbedApp(props: { options: EmbedOptions }) {
   const reconnect = () => props.options.reconnect ?? { minDelayMs: 1000, maxDelayMs: 30000 };
   const [device, setDevice] = createSignal<TTBoardDevice | null>(null);
-  const [conn, setConn] = createSignal<ConnState>({ phase: 'idle' });
+  const [conn, setConn] = createSignal<ConnState>({ phase: 'connecting', attempt: 0 });
   const [boardPresent, setBoardPresent] = createSignal<boolean | null>(null);
   const [carrierNotice, setCarrierNotice] = createSignal<string | null>(null);
   const [firmwareOutdated, setFirmwareOutdated] = createSignal<string | null>(null);
+  const [firmwareSilent, setFirmwareSilent] = createSignal(false);
   let attempt = 0;
   let connectedAt: number | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
   let transport: SerialTransport | null = null;
-  let closeHandled = false;
+  let current: Connection | null = null;
   let disposed = false;
 
   setBoardInfo({ ...props.options.board, apiBase: props.options.apiBase });
@@ -93,19 +114,28 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     return ws;
   };
 
+  /** The present connection's close events are no longer news: its teardown is ours. */
+  const releaseCurrent = () => {
+    if (current) current.released = true;
+  };
+
   const connect = async () => {
     if (disposed) return;
+    // A 'close' that the previous connection sends late finds its own flag set,
+    // and leaves this connection alone.
+    releaseCurrent();
+    const connection: Connection = { released: false };
+    current = connection;
     // Board presence and carrier notices are per-connection: the previous
     // socket's last word about them says nothing about the new one.
     setBoardPresent(null);
     setCarrierNotice(null);
     setConn({ phase: 'connecting', attempt });
-    closeHandled = false;
     try {
       const carrier = await makeTransport();
       // The component may have been unmounted while the carrier was opening.
       if (disposed) {
-        void carrier.close();
+        void carrier.close().catch(() => {});
         return;
       }
       const dev = new TTBoardDevice(carrier);
@@ -113,8 +143,8 @@ export function EmbedApp(props: { options: EmbedOptions }) {
       // carrier's readable simply ends (it only dispatches 'close' when its
       // reader errors or when close() is called), so watch both and act once.
       const onClosed = () => {
-        if (closeHandled) return;
-        closeHandled = true;
+        if (connection.released) return;
+        connection.released = true;
         setDevice(null);
         // Release this connection's reader/writer/streams before the next one
         // is built; close() is fully guarded, so a broken carrier is fine.
@@ -144,7 +174,7 @@ export function EmbedApp(props: { options: EmbedOptions }) {
       // assigning `transport`, and everything after it can throw too. Close it
       // and claim its teardown, or the retry leaves a live socket behind and
       // its later 'close' schedules a second, competing retry (#7).
-      closeHandled = true;
+      connection.released = true;
       void transport?.close().catch(() => {});
       scheduleReconnect((e as Error).message);
     }
@@ -158,7 +188,9 @@ export function EmbedApp(props: { options: EmbedOptions }) {
     attempt = 0;
     connectedAt = null;
     // This teardown is ours: don't let it schedule a back-off retry as well.
-    closeHandled = true;
+    releaseCurrent();
+    // Closing a board that has stalled takes some seconds: say so meanwhile.
+    setConn({ phase: 'connecting', attempt });
     const dev = device();
     setDevice(null);
     void (async () => {
@@ -179,7 +211,7 @@ export function EmbedApp(props: { options: EmbedOptions }) {
   });
   onCleanup(() => {
     disposed = true;
-    closeHandled = true;
+    releaseCurrent();
     if (retryTimer) clearTimeout(retryTimer);
     const dev = device();
     if (dev) {
@@ -191,15 +223,25 @@ export function EmbedApp(props: { options: EmbedOptions }) {
 
   createEffect(() => {
     const v = device()?.data.version;
-    if (!v) {
-      setFirmwareOutdated(null);
+    setFirmwareOutdated(
+      v && isFirmwareVersion(v) && compareVersions(v, minimumFirmwareVersion) < 0 ? v : null,
+    );
+  });
+
+  // A board whose REPL answers without the Tiny Tapeout SDK, or does not answer
+  // at all, keeps its connection: the REPL tab still works, and reconnecting
+  // would not bring the SDK back (#7).
+  createEffect(() => {
+    const dev = device();
+    setFirmwareSilent(false);
+    if (!dev) return;
+    const v = dev.data.version;
+    if (v) {
+      setFirmwareSilent(!isFirmwareVersion(v));
       return;
     }
-    try {
-      setFirmwareOutdated(compareVersions(v, minimumFirmwareVersion) < 0 ? v : null);
-    } catch {
-      setFirmwareOutdated(v);
-    }
+    const timer = setTimeout(() => setFirmwareSilent(true), FIRMWARE_ANSWER_MS);
+    onCleanup(() => clearTimeout(timer));
   });
 
   const chrome = () => props.options.chrome ?? { header: false, footer: false };
@@ -221,7 +263,9 @@ export function EmbedApp(props: { options: EmbedOptions }) {
           // The host page owns body typography, so restate the theme font on
           // our own root instead of imposing it globally.
           fontFamily: theme.typography.fontFamily,
+          // Our text is dark: say what it stands on, for a host page that is dark.
           color: 'text.primary',
+          bgcolor: 'background.default',
           '& *, & *::before, & *::after': { boxSizing: 'inherit' },
         }}
       >
@@ -272,8 +316,22 @@ export function EmbedApp(props: { options: EmbedOptions }) {
           )}
         </Show>
 
+        <Show when={firmwareSilent()}>
+          <Alert severity="warning" sx={{ my: 1 }}>
+            The board did not say which Tiny Tapeout SDK it runs, so the controls below may not
+            work. Try "Power-cycle board" on the page.
+          </Alert>
+        </Show>
+
         <Show when={device()}>
-          {(dev) => <BoardCommander device={dev()} embedded admin={props.options.admin ?? false} />}
+          {(dev) => (
+            <BoardCommander
+              device={dev()}
+              embedded
+              admin={props.options.admin ?? false}
+              onReconnect={reconnectNow}
+            />
+          )}
         </Show>
 
         <Show when={chrome().footer}>

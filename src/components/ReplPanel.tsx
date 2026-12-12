@@ -34,7 +34,9 @@ export function ReplPanel(props: IReplPanelProps) {
     });
 
     onCleanup(() => {
-      device.detachTerminal();
+      // On a connection that is gone there is nothing left to put back.
+      device.detachTerminal().catch((e) => console.warn('tt-commander: detach failed', e));
+      terminal.dispose();
     });
   });
 

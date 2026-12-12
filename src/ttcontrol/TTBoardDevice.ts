@@ -4,7 +4,7 @@
 import { createStore } from 'solid-js/store';
 import { boardInfo } from '~/model/board';
 import { updateDeviceState } from '~/model/DeviceState';
-import { compareVersions, parseFirmwareVersion } from '~/model/firmware';
+import { safeCompareVersions } from '~/model/firmware';
 import {
   DaemonError,
   enableFpgaDesign,
@@ -58,6 +58,24 @@ export interface IFactoryTestState {
 export type TerminalListener = (data: string) => void;
 
 const MAX_LOG_ENTRIES = 1000;
+
+/**
+ * How long close() waits for any one step of its teardown. A board or a
+ * carrier that has stopped answering must not keep the carrier open.
+ */
+const CLOSE_STEP_TIMEOUT_MS = 1000;
+
+async function within<T>(ms: number, what: string, step: Promise<T> | undefined) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what}: no answer in ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([step, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export class TTBoardDevice extends EventTarget {
   private reader?: ReadableStreamDefaultReader<string>;
@@ -207,8 +225,8 @@ export class TTBoardDevice extends EventTarget {
     let freqArg = '';
     if (
       this.data.version &&
-      compareVersions(this.data.version, '2.0.4') >= 0 &&
-      parseFirmwareVersion(this.data.version).major === 2
+      safeCompareVersions(this.data.version, '2.0.4') >= 0 &&
+      safeCompareVersions(this.data.version, '3.0.0alpha0') < 0
     ) {
       freqArg = `, max_rp2040_freq=200_000_000`;
     }
@@ -464,29 +482,25 @@ export class TTBoardDevice extends EventTarget {
     // errored reader, writing to or closing a broken writer, closing a socket
     // that already died). No single failure may abort the rest of the
     // teardown, or streams stay locked and the next connection leaks them.
-    await this.reader?.cancel().catch(() => {});
-    await this.terminalReader?.cancel().catch(() => {});
-    await this.readableStreamClosed?.catch(() => {});
-
-    try {
-      await this.stopAllMonitoring();
-      await this.writer?.write('\x03\x03\x02'); // Stop any running code and exit the RAW REPL mode.
-    } catch (e) {
-      console.warn('Failed to exit RAW REPL mode:', e);
-    }
-
-    try {
-      await this.writer?.close();
-      await this.writableStreamClosed?.catch(() => {});
-    } catch (e) {
-      console.warn('Failed to close the serial writer:', e);
-    }
-
-    try {
-      await this.transport.close();
-    } catch (e) {
-      console.warn('Failed to close the transport:', e);
-    }
+    // Nor may a step that never settles: each one is given a limited time. On a
+    // carrier that has already gone every step fails, which is how a normal
+    // disconnect looks from here, so the failures are debug output.
+    const step = async (what: string, run: () => Promise<unknown> | undefined) => {
+      try {
+        await within(CLOSE_STEP_TIMEOUT_MS, what, run());
+      } catch (e) {
+        console.debug(`close: ${what}:`, e);
+      }
+    };
+    await step('cancel the reader', () => this.reader?.cancel());
+    await step('cancel the terminal reader', () => this.terminalReader?.cancel());
+    await step('end the readable', () => this.readableStreamClosed);
+    await step('stop monitoring', () => this.stopAllMonitoring());
+    // Stop any running code and exit the RAW REPL mode.
+    await step('leave the raw REPL', () => this.writer?.write('\x03\x03\x02'));
+    await step('close the writer', () => this.writer?.close());
+    await step('end the writable', () => this.writableStreamClosed);
+    await step('close the transport', () => this.transport.close());
     this.dispatchEvent(new Event('close'));
   }
 }

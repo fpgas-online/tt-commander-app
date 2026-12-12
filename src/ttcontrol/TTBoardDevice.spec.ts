@@ -472,3 +472,38 @@ describe('asic kind (unchanged behaviour)', () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe('TTBoardDevice.close', () => {
+  test('closes the carrier although nothing written to it is ever taken', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'debug').mockImplementation(() => {});
+    try {
+      const { device } = makeDeviceCapturingWrites();
+      const never = new Promise<void>(() => {});
+      (device as unknown as { writer: unknown }).writer = {
+        write: () => never,
+        close: () => never,
+      };
+      const closed = vi.fn();
+      device.addEventListener('close', closed);
+
+      const closing = device.close();
+      await vi.advanceTimersByTimeAsync(10_000);
+      await closing;
+
+      expect(device.transport.state).toBe('closed');
+      expect(closed).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  test('an unknown SDK version does not stop the clock being set', async () => {
+    const { device, written } = makeDeviceCapturingWrites();
+    processInput(device, 'tt.sdk_version=unknown');
+    await device.setClock(1000);
+    await flushWrites();
+    expect(written.join('')).toContain('set_clock_hz(1000)');
+  });
+});
