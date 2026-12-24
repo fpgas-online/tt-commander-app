@@ -45,10 +45,10 @@ export interface LibraryEntry {
   pdk_latches: boolean;
   /**
    * Ruling CH: the build's synthesised netlist reproduces the board capture and
-   * the RTL preview does not. A nullable bool: `null` is not checked. Optional for
-   * now (absent is read as null); a later step makes it required.
+   * the RTL preview does not. A nullable bool: `null` is not checked. Required
+   * (step c): the site drops an entry without it.
    */
-  synthesis_differs?: boolean | null;
+  synthesis_differs: boolean | null;
   poster: string | null;
   preview_gif: string | null;
   video_10s_webm: string | null;

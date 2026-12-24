@@ -1,5 +1,5 @@
 {
-  "_comment": "Copied from mithro/tinytapeout-vga-videos tests/fixtures/fpga-library/fpga-library.json at commit 311a7b9c2e81bb87686398aae84294cbf5247b2a (schema 1). Do not edit here; re-copy from that repo.",
+  "_comment": "Copied from mithro/tinytapeout-vga-videos tests/fixtures/fpga-library/fpga-library.json at commit a3bc1fceedfbf2b4da2ed4c601e3d63b6687c6dc (schema 1). Do not edit here; re-copy from that repo.",
   "schema": 1,
   "generated": "2026-11-26T03:00:00Z",
   "tthfv_commit": "0123456789abcdef0123456789abcdef01234567",
@@ -32,6 +32,7 @@
       "verdict": "barely-moving",
       "qspi": "none",
       "pdk_latches": false,
+      "synthesis_differs": null,
       "poster": "ttsky25b/tt_um_lukasdragoste_vga_patterns/ttsky25b_tt_um_lukasdragoste_vga_patterns_poster.png",
       "preview_gif": "ttsky25b/tt_um_lukasdragoste_vga_patterns/ttsky25b_tt_um_lukasdragoste_vga_patterns_preview.gif",
       "video_10s_webm": "ttsky25b/tt_um_lukasdragoste_vga_patterns/ttsky25b_tt_um_lukasdragoste_vga_patterns_10s.webm"
@@ -63,6 +64,7 @@
       "verdict": "ok",
       "qspi": "none",
       "pdk_latches": false,
+      "synthesis_differs": false,
       "poster": "ttsky25a/tt_um_vga_example/ttsky25a_tt_um_vga_example_poster.png",
       "preview_gif": "ttsky25a/tt_um_vga_example/ttsky25a_tt_um_vga_example_preview.gif",
       "video_10s_webm": "ttsky25a/tt_um_vga_example/ttsky25a_tt_um_vga_example_10s.webm"
@@ -94,6 +96,7 @@
       "verdict": "ok",
       "qspi": "none",
       "pdk_latches": false,
+      "synthesis_differs": null,
       "poster": null,
       "preview_gif": null,
       "video_10s_webm": null
@@ -125,6 +128,7 @@
       "verdict": "ok",
       "qspi": "none",
       "pdk_latches": false,
+      "synthesis_differs": true,
       "poster": "ttihp25a/tt_um_yuri_panchul_sea_battle_vga_game/ttihp25a_tt_um_yuri_panchul_sea_battle_vga_game_poster.png",
       "preview_gif": "ttihp25a/tt_um_yuri_panchul_sea_battle_vga_game/ttihp25a_tt_um_yuri_panchul_sea_battle_vga_game_preview.gif",
       "video_10s_webm": "ttihp25a/tt_um_yuri_panchul_sea_battle_vga_game/ttihp25a_tt_um_yuri_panchul_sea_battle_vga_game_10s.webm"
@@ -156,6 +160,7 @@
       "verdict": "ok",
       "qspi": "none",
       "pdk_latches": false,
+      "synthesis_differs": null,
       "poster": "tt05/tt_um_flappy_vga_cutout1/tt05_tt_um_flappy_vga_cutout1_poster.png",
       "preview_gif": "tt05/tt_um_flappy_vga_cutout1/tt05_tt_um_flappy_vga_cutout1_preview.gif",
       "video_10s_webm": "tt05/tt_um_flappy_vga_cutout1/tt05_tt_um_flappy_vga_cutout1_10s.webm"

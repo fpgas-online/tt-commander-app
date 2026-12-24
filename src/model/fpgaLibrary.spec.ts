@@ -445,13 +445,23 @@ describe('libraryWarnings', () => {
 
   test('synthesis_differs true gives a warn badge; every other value gives none', () => {
     const fullSpeed = { ...entries[1], validation: 'full-speed' };
-    expect(entries[1].synthesis_differs).toBeUndefined();
+    expect(entries[1].synthesis_differs).toBe(false);
     expect(libraryWarnings(fullSpeed)).toEqual([]);
     expect(libraryWarnings({ ...fullSpeed, synthesis_differs: true })).toEqual([SYNTH]);
     expect(libraryWarnings({ ...fullSpeed, synthesis_differs: false })).toEqual([]);
     expect(libraryWarnings({ ...fullSpeed, synthesis_differs: null })).toEqual([]);
     const stringTrue = { ...fullSpeed, synthesis_differs: 'true' } as unknown as LibraryEntry;
     expect(libraryWarnings(stringTrue)).toEqual([]);
+  });
+
+  test('synthesis_differs is required (Ruling CH, step c), but an absent key still shows no badge', () => {
+    const fullSpeed: LibraryEntry = { ...entries[1], validation: 'full-speed' };
+    const absent = Object.fromEntries(
+      Object.entries(fullSpeed).filter(([key]) => key !== 'synthesis_differs'),
+    ) as Omit<LibraryEntry, 'synthesis_differs'>;
+    expect('synthesis_differs' in absent).toBe(false);
+    // @ts-expect-error the site drops an entry without the key, so it is not a LibraryEntry
+    expect(libraryWarnings(absent)).toEqual([]);
   });
 
   test('synthesis_differs badge comes after pdk_latches and before validation', () => {
